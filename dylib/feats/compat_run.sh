@@ -155,6 +155,16 @@ np_display=$(sed -n 's/.*"display_name"[[:space:]]*"\(.*\)".*/\1/p' \
   "$np_tool_dir/compatibilitytool.vdf" 2>/dev/null | head -1) || np_display=""
 [ -n "$np_display" ] || np_display="CrossOver build ${np_build:-unknown}"
 CX_ROOT="$np_support/runners/crossover-$np_build/CrossOver"
+np_dw_builtin=0
+if [ "${STEAM_COMPAT_DATA_PATH%/}" = "$HOME/Library/Application Support/Steam/steamapps/compatdata/816090" ] && [ "${NOTPROTON_DXMT:-0}" = 1 ] && [ "${NOTPROTON_DXVK:-0}" != 1 ] && [ "$np_build" = winehq-staging-11.18 ] && [ -x "$np_support/deathwing-dxmt-816090/CrossOver/lib/wine/x86_64-unix/wine" ]; then
+  CX_ROOT="$np_support/deathwing-dxmt-816090/CrossOver"
+  np_dw_builtin=1
+fi
+np_dow4_builtin=0
+if [ "${STEAM_COMPAT_DATA_PATH%/}" = "$HOME/Library/Application Support/Steam/steamapps/compatdata/2272360" ] && [ "${NOTPROTON_DXMT:-0}" = 1 ] && [ "${NOTPROTON_DXVK:-0}" = 0 ] && [ "$np_build" = winehq-staging-11.18 ] && [ -x "$np_support/dow4-dxmt-2272360/CrossOver/lib/wine/x86_64-unix/wine" ]; then
+  CX_ROOT="$np_support/dow4-dxmt-2272360/CrossOver"
+  np_dow4_builtin=1
+fi
 export CX_ROOT
 # CrossOver initializes Rosetta's Windows thread-state support even without D3DMetal.
 if [ -f "$CX_ROOT/lib64/apple_gptk/external/libd3dshared.dylib" ]; then
@@ -1762,9 +1772,126 @@ fi
 cat > "$loader_macos/launcher" <<LAUNCHER
 #!/bin/sh
 export WINELOADER="$WINELOADER"
+
+# Default MoltenVK to errors only, but respect user overrides
+if [ -z "\$MVK_CONFIG_LOG_LEVEL" ]; then
+  export MVK_CONFIG_LOG_LEVEL=1
+fi
+
 wine_log="$loader_root/notproton-wine.log"
-exec > "\$wine_log" 2>&1
-shim="$HOME/Library/Application Support/notproton/overlay-shim.dylib"
+log_pipe="$loader_root/.wine-log-pipe.\$\$"
+
+# Create named pipe for log output
+rm -f "\$log_pipe"
+mkfifo "\$log_pipe"
+
+# Start Perl logging process in background
+/usr/bin/perl - "\$wine_log" "\$log_pipe" 3< "\$log_pipe" <<'PERL' &
+use strict;
+use warnings;
+use File::Copy;
+use IO::Select;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+
+open(my \$in, "<&=3") or die "Cannot open input: \$!";
+
+my \$MAX_LOG_SIZE = 50 * 1024 * 1024;  # 50 MiB in bytes
+my \$CHUNK_SIZE = 64 * 1024;  # 64 KiB
+
+my \$log_file = \$ARGV[0] || "/tmp/notproton-wine.log";
+my \$backup_file = "\$log_file.old";
+
+# Get existing file size
+my \$existing_size = -s \$log_file || 0;
+
+# Create log file if it doesn't exist
+open(my \$log_fh, '>>', \$log_file) or die "Cannot open log file: \$!";
+binmode(\$log_fh);
+
+my \$total_bytes_written = \$existing_size;
+my \$last_line = "";
+my \$duplicate_count = 0;
+my \$buffer = "";
+
+sub bounded_write {
+    my (\$data) = @_;
+    my \$len = length(\$data);
+    
+    # Check if we need to rotate
+    if (\$total_bytes_written + \$len > \$MAX_LOG_SIZE) {
+        close(\$log_fh);
+        move(\$log_file, \$backup_file) or warn "Failed to rotate log file: \$!";
+        open(\$log_fh, '>>', \$log_file) or die "Cannot open new log file: \$!";
+        binmode(\$log_fh);
+        \$total_bytes_written = 0;
+    }
+    
+    # Write to log file
+    print \$log_fh \$data;
+    \$total_bytes_written += \$len;
+}
+
+my \$reader = IO::Select->new(\$in);
+my \$deadline;
+while (1) {
+    # Unlink signals Wine exit even when a helper still owns a writer.
+    if (!defined \$deadline && !-p \$ARGV[1]) {
+        \$deadline = clock_gettime(CLOCK_MONOTONIC) + 1;
+    }
+    last if defined \$deadline && clock_gettime(CLOCK_MONOTONIC) >= \$deadline;
+    unless (\$reader->can_read(0.25)) {
+        last if defined \$deadline;
+        next;
+    }
+    my \$chunk;
+    my \$bytes_read = sysread(\$in, \$chunk, \$CHUNK_SIZE);
+    
+    if (!defined \$bytes_read || \$bytes_read == 0) {
+        last;
+    }
+    
+    \$buffer .= \$chunk;
+    
+    # Process complete lines
+    while (\$buffer =~ s/^(.*\n)//) {
+        my \$line = \$1;
+        
+        # Check for consecutive duplicates
+        if (\$line eq \$last_line) {
+            \$duplicate_count++;
+            # Skip if we've already seen this line
+            if (\$duplicate_count >= 1) {
+                next;
+            }
+        } else {
+            \$duplicate_count = 0;
+            \$last_line = \$line;
+        }
+        
+        bounded_write(\$line);
+    }
+    
+    # Limit the unterminated-line buffer to 64 KiB
+    if (length(\$buffer) > \$CHUNK_SIZE) {
+        bounded_write(\$buffer);
+        \$buffer = "";
+    }
+}
+
+# Write any remaining buffer
+if (length(\$buffer) > 0) {
+    bounded_write(\$buffer);
+}
+
+close(\$log_fh);
+exit(0);
+PERL
+logger_pid=\$!
+
+# Redirect game output to pipe
+exec > "\$log_pipe" 2>&1
+
+shim="\$HOME/Library/Application Support/notproton/overlay-shim.dylib"
 if [ -n "\$STEAM_DYLD_INSERT_LIBRARIES" ]; then
   if [ -f "\$shim" ]; then
     export DYLD_INSERT_LIBRARIES="\$shim:\$STEAM_DYLD_INSERT_LIBRARIES"
@@ -1777,8 +1904,15 @@ if [ -n "\$NOTPROTON_FEATURE_DYLIBS" ]; then
   export DYLD_INSERT_LIBRARIES="\${DYLD_INSERT_LIBRARIES:+\$DYLD_INSERT_LIBRARIES:}\$NOTPROTON_FEATURE_DYLIBS"
 fi
 [ -n "\$NOTPROTON_GAME_CWD" ] && cd "\$NOTPROTON_GAME_CWD"
-"$WINELOADER" "\$@"
-exit \$?
+"\$WINELOADER" "\$@"
+game_status=\$?
+
+# Close the pipe's write descriptors and let the logger drain
+exec >&- 2>&-
+rm -f "\$log_pipe"
+wait "\$logger_pid" 2>/dev/null || true
+
+exit \$game_status
 LAUNCHER
 chmod +x "$loader_macos/launcher"
 
@@ -2039,6 +2173,9 @@ while IFS= read -r np_feat_entry; do
   fi
 
   np_feat_over=$(np_feat_first "$np_feat_file" overrides)
+  if { [ "$np_dw_builtin" = 1 ] || [ "$np_dow4_builtin" = 1 ]; } && [ "$np_feat_key" = NOTPROTON_DXMT ]; then
+    np_feat_over='d3d10core,d3d11,dxgi,winemetal=b'
+  fi
   if [ -n "$np_feat_over" ]; then
     export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}$np_feat_over"
     np_feat_log "$np_feat_key adds overrides $np_feat_over"
@@ -2122,6 +2259,10 @@ for name in $np_env_passed; do
   set -- --env "$name=$value" "$@"
   echo "=== NOTPROTON_ENV_$name sets $name ===" >> "$log" 2>&1 || true
 done
+if [ "$np_dw_builtin" = 1 ] && [ "$app_id" = 816090 ] && [ -f "$WINEPREFIX/drive_c/windows/system32/xaudio2_7.dll" ]; then
+  WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}xaudio2_7=n,b"
+  echo '=== Deathwing: prefer native XAudio2 2.7 with builtin fallback ===' >> "$log"
+fi
 set -- \
   --env CX_ROOT="$CX_ROOT" \
   --env CX_HOME="$CX_HOME" \

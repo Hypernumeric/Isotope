@@ -1,0 +1,7 @@
+# Isotope — baseline-1 (source checkpoint, not a release)
+
+Parent: NotNotProtonDev/NotNotProton 774dc0761923e1c6bdcec66fe9039a55588069b1. The inherited README describes the parent. Track NotProtonNot/NotProton separately. Keep WineHQ support without requiring CrossOver.
+
+The captured `dylib/feats/compat_run.sh` matches the installed WineHQ staging 11.18 Steam runner (SHA256 d152f1e7948eea8c6cee47ffd2d151e73ffa4d80815d3694a72b36bbb3a1a51c). It includes the embedded logger, bounded shutdown, DXMT runtime selection for 816090 and 2272360, builtin graphics overrides and optional Deathwing native xaudio2_7 fallback. These are not universal defaults. `make launchercheck` passed including inherited writer, status and final marker. Original whitespace retained.
+
+Runtime directories (including modified winemac), audio DLL, Steam settings, prefixes, installed app and logs are not part of this source checkpoint. Local recovery copies of the app, two DXMT trees and runner are outside Git; preserve prefixes separately before upgrades. For rollback with Steam stopped, restore the saved runner to the same compatibility tool and the matching runtime trees to their original locations if changed. Verify digest and permissions before relaunch. The original app may regenerate a different runner. Test isolated generation and runtimes before installing. No claim of fixing Error 32 or long loads. Review inherited workflows, licensing and update endpoints before distribution.

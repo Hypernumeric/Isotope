@@ -283,5 +283,20 @@ is "exit game ends the session" 143 "$rc"
 is "exit game does not wait out the shim" yes "$([ $(($(date +%s) - start)) -lt 5 ] && echo yes || echo no)"
 is "exit game tears the prefix down" yes "$(grep -q kill "$T/session.ev" && echo yes || echo no)"
 
+echo '== inherited log writer =='
+(
+  loader_macos="$T"
+  WINELOADER="$T/fake-wine"
+  eval "cat > \"\$loader_macos/launcher\" <<LAUNCHER
+$launcher_body"
+  printf '%s\n' '#!/bin/sh' 'sleep 4 &' 'printf final-marker' 'exit 37' > "$WINELOADER"
+  chmod +x "$WINELOADER"
+)
+start=$(date +%s)
+rc=0; sh "$T/launcher" || rc=$?
+is 'inherited log writer does not delay shutdown' yes "$([ $(($(date +%s) - start)) -lt 3 ] && echo yes || echo no)"
+is 'Wine exit status retained' 37 "$rc"
+is 'unterminated tail retained' final-marker "$(tail -c 12 "$loader_root/notproton-wine.log")"
+
 [ "$fails" -eq 0 ] || { echo "launchercheck: $fails failed"; exit 1; }
 echo "launchercheck: all passed"

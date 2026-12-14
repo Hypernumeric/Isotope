@@ -1,0 +1,7 @@
+# Development standard
+Use ~/Projects/<project> for new software projects. Never initialize the parent folder as a repository. Check the real root, existing instructions, remote and uncommitted changes before work. Reuse existing Git history; for new projects initialize a separate local Git repo on main and include this standard in the project's AGENTS.md (merge, never overwrite existing guidance). Pass it to delegated workers.
+
+Keep main stable. Use focused branches for experiments. Protect unrelated changes. Ignore credentials, private data, logs, caches and generated builds. Stage named paths only; inspect staged changes and run relevant tests. Record verified milestones with descriptive local commits and tag known-good releases when authorized by the task or project workflow. Distinguish a source checkpoint from a tested install. Keep rollback instructions for deployments.
+
+Default to local-only. Require explicit authorization for GitHub creation, pushes, publishing, automatic merges or deployments. Prefer private repositories when requested. Respect licenses and attribution. Never upload runtime data or secrets. Use the project's designated tracker; otherwise track locally. Report actual verification and gaps.
+Isotope: use Hypernumeric/Isotope GitHub Issues. Keep upstreams read-only. Run `make launchercheck` for launcher changes. Preserve free WineHQ operation and license notices. Do not distribute bundled dependencies without review.
