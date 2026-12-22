@@ -32,7 +32,7 @@ restore() {
   rm -rf "$work/pfx/.isotope-renderer-v1"
   rm -rf "$work/pfx/.notproton-staged"
   printf 'shipped\n' > "$sys32/d3d11.dll"
-  rm -f "$sys32/dxgi.dll"
+  rm -f "$sys32/dxgi.dll" "$sys32/winemetal.dll"
 }
 # Output: line 1 WINEDLLOVERRIDES, line 2 the dylibs, then the env lines.
 run() {
@@ -423,6 +423,9 @@ else
   route 816090 0 1 "$dw" '816090|xaudio2_7:native-then-builtin' "$builtin$audio" 'fixture rejected by production pins'
   sed -f "$work/pins.sed" "$work/select.sh" > "$work/fixture.sh"
   mv "$work/fixture.sh" "$work/select.sh"
+  metal_hash=$(/usr/bin/shasum -a 256 < "$wine/x86_64-windows/winemetal.dll")
+  sed "s/514245d533c750599614311a792c45ed600aef52948571d98c0fc70fd3df16e0/${metal_hash%% *}/g" "$work/block.sh" > "$work/fixture.sh"
+  mv "$work/fixture.sh" "$work/block.sh"
 fi
 official_route() {
   tool=$1; game=$2; expected="$3|$4"; shift 4
@@ -505,6 +508,14 @@ run NOTPROTON_DXMT=1 >/dev/null
 ok 'old plugin actually staged' "$(cat "$sys32/d3d11.dll")|$(cat "$sys32/nvngx.dll")" 'dxmt|nv-helper'
 mv "$feats/10-dxmt.conf" "$work/retired.conf"
 ok 'automatic without plugin' "$(auto_play)" "$shared|$automatic"
+metal="$sys32/winemetal.dll"
+metal_src="$wine/x86_64-windows/winemetal.dll"
+ok 'automatic supplies missing WineMetal from selected variant' "$(cmp -s "$metal_src" "$metal" && echo yes)" yes
+metal_inode=$(stat -f %i "$metal")
+auto_play >/dev/null
+ok 'unchanged WineMetal reused' "$(stat -f %i "$metal")" "$metal_inode"
+rm "$metal"
+ok 'missing owned WineMetal repaired on replay' "$(auto_play && cmp -s "$metal_src" "$metal" && echo yes)" "$shared|${automatic}yes"
 ok 'previous plugin retired' "$(cat "$sys32/d3d11.dll")|$(cat "$sys32/nvngx.dll" 2>/dev/null || echo absent)" 'shipped|absent'
 mv "$work/retired.conf" "$feats/10-dxmt.conf"
 ok 'DXVK after automatic' "$(auto_play NOTPROTON_DXVK=1)" "$stock|$plain;dxgi=n"
@@ -513,6 +524,21 @@ ok 'automatic after DXVK' "$(auto_play)" "$shared|$automatic"
 ok 'no stale DXVK or new NV helper' "$(cat "$sys32/dxgi.dll" 2>/dev/null || echo absent)|$(cat "$sys32/nvngx.dll" 2>/dev/null || echo absent)" 'absent|absent'
 ok 'off after automatic' "$(auto_play NOTPROTON_DXMT=0)" "$stock|$plain"
 ok 'original DLL preserved' "$(cat "$sys32/d3d11.dll")" shipped
+ok 'off removes only supplied WineMetal' "$(test ! -e "$metal" && echo yes)" yes
+restore
+cp "$metal_src" "$metal"
+auto_play >/dev/null
+auto_play NOTPROTON_DXVK=1 >/dev/null
+ok 'preexisting WineMetal survives switch' "$(cmp -s "$metal_src" "$metal" && echo yes)" yes
+restore
+printf 'custom' > "$metal"
+if auto_play >/dev/null; then fail=1; fi
+ok 'foreign WineMetal refused unchanged' "$(grep -c 'unmanaged WineMetal conflict' "$work/log")|$(cat "$metal")" '1|custom'
+restore
+ln -s "$metal_src" "$metal"
+if auto_play >/dev/null; then fail=1; fi
+ok 'linked WineMetal refused' "$(test -L "$metal" && echo yes)" yes
+restore
 # Backend filters follow the selected renderer. A child requiring the
 # separate copy-in plugin cannot run if that plugin is not staged.
 conf 40-shared.conf <<EOF

@@ -2627,14 +2627,20 @@ sub replace_file {
     close $fh or die "close $tmp: $!";
     chmod $mode, $tmp or die "chmod $tmp: $!";
     die "changed: $name\n" unless safe_dir($dir) && digest(contents("$dir/$name")) eq ($expected // '-');
-    rename $tmp, "$dir/$name" or die "rename $tmp: $!";
+    if ($name eq 'winemetal.dll' && defined $expected && $expected eq '-') {
+        # Publish a complete file without clobbering a concurrent creator.
+        link $tmp, "$dir/$name" or die "publish $name: $!";
+    } else {
+        rename $tmp, "$dir/$name" or die "rename $tmp: $!";
+    }
 }
 
 sub digest { defined $_[0] ? sha256_hex($_[0]) : '-' }
 
 my @dlls = qw(d3d10core.dll d3d11.dll dxgi.dll winemetal.dll nvapi64.dll nvngx.dll);
 die "missing or unsafe system directory: $system\n" unless length($prefix) && safe_dir($system);
-if ($operation ne 'renderer') {
+my $shared = $operation eq 'shared';
+if (!$shared && $operation ne 'renderer') {
     # Ordinary plugins own only the copies recorded here. Leave upstream's
     # original/ and from-plugins/ directories untouched on migrated prefixes.
     my $root = "$prefix/.notproton-staged";
@@ -2751,27 +2757,42 @@ if (-e $state || -l $state) {
 
 sub reconcile {
     my ($dll) = @_;
-    my $selected = length($stage) ? contents("$stage/$dll") : undef;
+    # Wine resolves D3D11/DXGI as builtins, but cannot import WineMetal
+    # without its system32 entry in prefixes initialized by stock Wine.
+    my $helper = $shared && $dll eq 'winemetal.dll';
+    my $selected = length($stage) && (!$shared || $helper) ? contents("$stage/$dll") : undef;
+    if ($helper) {
+        die "unverified WineMetal dependency\n" unless digest($selected) eq '514245d533c750599614311a792c45ed600aef52948571d98c0fc70fd3df16e0';
+        opendir my $dir, $system or die "open $system: $!";
+        die "ambiguous WineMetal name\n" if grep { lc($_) eq $dll && $_ ne $dll } readdir $dir;
+    }
     my $record = contents("$state/$dll.sha256");
     return unless defined $selected || defined $record;
     my $backup = contents("$state/$dll");
     my $mode = 0;
-    my $expected;
+    my ($expected, $managed);
     if (defined $record) {
         my ($original, $permissions, $owned, $sum) = $record =~ /\A(-|[a-f0-9]{64}) ([0-7]{3}) (-|[a-f0-9]{64}) ([a-f0-9]{64})\n\z/;
         die "bad renderer backup: $dll\n" unless defined $sum && digest($backup) eq $original
             && sha256_hex("$dll $original $permissions $owned") eq $sum;
         return if !defined $selected && $owned eq '-';
-        $expected = $owned eq '-' ? $original : $owned;
+        $managed = $owned ne '-';
+        $expected = $managed ? $owned : $original;
         $mode = oct($permissions);
     }
     my $bytes = contents("$system/$dll");
     my $current = digest($bytes);
+    if ($helper && defined $bytes && !$managed) {
+        die "unmanaged WineMetal conflict: $dll\n" unless $current eq digest($selected);
+        return; # Never adopt an existing identical dependency.
+    }
     if (defined $record) {
-        # Wine may restore the verified backup. A missing helper is not a restore.
+        # Only recreate the same pinned helper when originally absent. Other
+        # missing renderer files still require explicit conflict resolution.
+        my $repair = $helper && !defined($bytes) && !defined($backup) && $expected eq digest($selected);
         my $restored = defined $backup && defined $bytes && $bytes eq $backup;
         die "externally changed: $dll; save your edits and restore the previous file in $system\n"
-            unless $current eq $expected || $restored;
+            unless $current eq $expected || $restored || $repair;
     } else {
         die "untracked backup: $dll\n" if defined $backup;
         return if $current eq digest($selected);
@@ -2826,14 +2847,21 @@ np_feat_envs=""
 while IFS= read -r np_feat_entry; do
   [ -n "$np_feat_entry" ] || continue
   if [ "$np_feat_entry" = end ]; then
-    if [ "$np_feat_rendered" = 0 ]; then np_feat_renderer ''; fi
+    if [ "${np_shared_dxmt:-0}" = 1 ]; then
+      if [ -d "$WINEPREFIX/.notproton-staged" ]; then
+        np_feat_reconcile '' release
+      fi
+      np_feat_reconcile "$CX_ROOT/lib/wine/x86_64-windows" shared
+      np_feat_rendered=1
+    elif [ "$np_feat_rendered" = 0 ]; then
+      np_feat_renderer ''
+    fi
     if [ "${verb-}" = waitforexitandrun ] && { [ -n "$np_feat_stages" ] || [ -d "$WINEPREFIX/.notproton-staged" ]; }; then
       np_feat_op=plugins
       [ "$np_feat_rendered" = 0 ] || np_feat_op=alongside
       np_feat_reconcile "$np_feat_stages" "$np_feat_op"
     fi
-    # Use the verified Wine builtins without installing a plugin DLL set into
-    # every prefix. The reconciliation above also retires any prior renderer.
+    # Shared mode needs only WineMetal, not the plugin DLL set.
     if [ "${np_shared_dxmt:-0}" = 1 ]; then
       export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}$np_builtin_overrides"
       np_feat_log 'Isotope: shared DXMT (builtin), no title-specific fixes'
