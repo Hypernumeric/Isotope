@@ -15,7 +15,7 @@ enum AppLog {
     static func start() {
         queue.async {
             isOn = true
-            append("--- NotNotProton \(AppVersion.bundled) started ---\n")
+            append("--- Isotope \(AppVersion.bundled) started ---\n")
         }
     }
 
@@ -50,6 +50,8 @@ enum AppLog {
                 + "overlayShim=\(payload.overlayShimPresent) "
                 + "iconmaker=\(payload.iconmakerPresent) "
                 + "appinfo=\(payload.appinfoPresent) "
+                + "ownlaunch=\(payload.ownlaunchPresent) "
+                + "pluginHost=\(payload.pluginHostPresent) "
                 + "signatures=\(payload.signatureDatabase ?? "none") "
                 + "legacycompat=\(payload.legacyCompatPresent)/\(payload.legacyCompatExpected)"
         )

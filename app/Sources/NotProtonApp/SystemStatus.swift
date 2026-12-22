@@ -157,6 +157,17 @@ final class SystemStatus {
 
     var setupSource: CrossOverInstall? { repairSource ?? usableCrossOver }
 
+    func installGuided(_ plan: GuidedSetup, host: GuidedSetup.Host = .init()) async {
+        guard canInstall, let snapshot, plan.matches(snapshot, app: SupportPaths.Steam.app) else {
+            if isIdle { outcome = nil; setFailure("Setup changed. Refresh Home and review the new settings.") }
+            return
+        }
+        await perform(from: "Checking Isotope setup") { progress in
+            try await plan.run(host: host, version: AppVersion.bundled, progress: progress)
+            return "Open Steam. In the game’s Properties → Compatibility, select Isotope, then press Play."
+        }
+    }
+
     func requestInstall() async {
         guard canInstall else { return }
         await installIntoSteam()
@@ -253,7 +264,7 @@ final class SystemStatus {
         if SupportPaths.Steam.isUnreachable(current) {
             let alert = NSAlert()
             alert.messageText = String(localized: "Steam at \(current.path(percentEncoded: false)) isn't connected.")
-            alert.informativeText = String(localized: "If NotNotProton is installed there, it will stay installed. Continue anyway?")
+            alert.informativeText = String(localized: "If Isotope is installed there, it will stay installed. Continue anyway?")
             alert.addButton(withTitle: String(localized: "Continue Anyway"))
             alert.addButton(withTitle: String(localized: "Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -287,11 +298,11 @@ final class SystemStatus {
             return String(localized: "\(picked.lastPathComponent) is not Steam.")
         }
         guard !picked.path(percentEncoded: false).contains(":") else {
-            return String(localized: "NotNotProton cannot use Steam from a folder with a colon in its name.")
+            return String(localized: "Isotope cannot use Steam from a folder with a colon in its name.")
         }
         let deployed = SupportPaths.Steam.deployedDylib(inBundle: current).path(percentEncoded: false)
         if let insert, insert.split(separator: ":").contains(Substring(deployed)) {
-            return String(localized: "NotNotProton is installed in \(current.path(percentEncoded: false)). Use Repair Steam to remove it before choosing another copy of Steam.")
+            return String(localized: "Isotope is installed in \(current.path(percentEncoded: false)). Use Repair Steam to remove it before choosing another copy of Steam.")
         }
         return nil
     }
@@ -319,6 +330,10 @@ final class SystemStatus {
     private static let toolsRestartHint = String(localized: "Restart Steam to update its list of compatibility tools.")
 
     private func runnerOutcome(_ result: RunnerSetup.Outcome) -> String {
+        if let warning = result.dxmtWarning {
+            let restart = result.toolsChanged && SteamBundle.isRunning ? " " + Self.toolsRestartHint : ""
+            return String(localized: "Compatibility tool ready.") + restart + " " + warning
+        }
         if result.stagedNothing { return String(localized: "Compatibility tool is already set up.") }
         guard result.toolsChanged, SteamBundle.isRunning else { return String(localized: "Compatibility tool ready.") }
         return String(localized: "Compatibility tool ready. \(Self.toolsRestartHint)")
@@ -366,9 +381,9 @@ final class SystemStatus {
             defer { lock.release() }
             try await requireInstallableContent()
             let result = try await Task.detached(priority: .userInitiated) {
-                try RunnerSetup.run(from: install, replacingExisting: replacingExisting) {
+                try RunnerSetup.run(from: install, replacingExisting: replacingExisting, report: {
                     progress($0.label)
-                }
+                })
             }.value
 
             return runnerOutcome(result)
@@ -396,7 +411,7 @@ final class SystemStatus {
             }
         }.value
         guard !running else {
-            throw StepFailure(step: SteamInstaller.step, detail: String(localized: "A game or Wine tool is running. Quit it before updating NotNotProton."))
+            throw StepFailure(step: SteamInstaller.step, detail: String(localized: "A game or Wine tool is running. Quit it before updating Isotope."))
         }
     }
 
@@ -408,7 +423,7 @@ final class SystemStatus {
         snapshot?.installContent = content
         guard !content.blocksInstallation else {
             throw StepFailure(step: SteamInstaller.step,
-                              detail: String(localized: "Installation is blocked. Refresh Status and use the NotNotProton app that installed this build."))
+                              detail: String(localized: "Installation is blocked. Refresh Home and use the app that installed this build."))
         }
     }
 
@@ -420,7 +435,7 @@ final class SystemStatus {
                 try SteamInstaller.run(holdingInstallationLock: true, report: { progress($0.label) })
             }.value
 
-            var parts = [String(localized: "NotNotProton successfully installed.")]
+            var parts = [String(localized: "Isotope successfully installed.")]
             if result.stoppedClient { parts.append(Self.restartHint) }
             let install = usableCrossOver
             let state = await Task.detached(priority: .userInitiated) {
@@ -431,7 +446,7 @@ final class SystemStatus {
                 progress(String(localized: "Setting up compatibility tool"))
                 // A tool that came up is the expected case and goes unsaid. Failure throws.
                 _ = try await Task.detached(priority: .userInitiated) {
-                    try RunnerSetup.run(from: install) { progress($0.label) }
+                    try RunnerSetup.run(from: install, report: { progress($0.label) })
                 }.value
             }
 
@@ -499,8 +514,8 @@ final class SystemStatus {
 
             if let partial = result.partialRemoval { return partial }
             return result.steamNeedsRedownload
-                ? String(localized: "NotNotProton has been removed. Steam could not be restored. Reinstall Steam from steampowered.com before using it again.")
-                : String(localized: "NotNotProton has been removed.")
+                ? String(localized: "Isotope has been removed. Steam could not be restored. Reinstall Steam from steampowered.com before using it again.")
+                : String(localized: "Isotope has been removed.")
         }
     }
 

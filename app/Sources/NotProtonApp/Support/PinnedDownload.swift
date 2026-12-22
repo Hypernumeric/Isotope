@@ -97,11 +97,11 @@ enum PinnedDownload {
 
     private static func reason(_ kinds: Set<Refusal>, from source: String) -> String {
         if kinds == [.mismatch] {
-            return String(localized: "Something is wrong with the downloaded files. Please check for a NotNotProton update.")
+            return String(localized: "Something is wrong with the downloaded files. Please check for an Isotope update.")
         }
         if kinds == [.unreachable] {
-            return String(localized: "NotNotProton could not reach \(source)'s servers. Please check your internet connection and try again.")
+            return String(localized: "Isotope could not reach \(source)'s servers. Please check your internet connection and try again.")
         }
-        return String(localized: "NotNotProton could not download the files it needs from \(source). Please try again later.")
+        return String(localized: "Isotope could not download the files it needs from \(source). Please try again later.")
     }
 }

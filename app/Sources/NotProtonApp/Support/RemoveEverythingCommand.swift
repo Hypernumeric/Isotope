@@ -19,9 +19,9 @@ enum RemoveEverythingCommand {
             }
             output.say(
                 result.partialRemoval ?? (result.steamNeedsRedownload
-                    ? "NotNotProton has been removed. Steam could not be restored. "
+                    ? "Isotope has been removed. Steam could not be restored. "
                         + "Reinstall Steam from steampowered.com before using it again."
-                    : "NotNotProton has been removed.")
+                    : "Isotope has been removed.")
             )
             return result.partialRemoval == nil ? 0 : 1
         } catch {

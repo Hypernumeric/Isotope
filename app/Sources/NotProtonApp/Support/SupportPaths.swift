@@ -33,6 +33,8 @@ enum SupportPaths {
     static var overlayShim: URL { support.appending(path: "overlay-shim.dylib") }
     static var iconmaker: URL { support.appending(path: "iconmaker") }
     static var appinfo: URL { support.appending(path: "appinfo") }
+    static var ownlaunch: URL { support.appending(path: "ownlaunch") }
+    static var pluginHost: URL { support.appending(path: "plugin-host.dylib") }
 
     static var packageDownloads: URL {
         home.appending(path: "Library/Caches/\(supportDirName)/valve-packages")
@@ -117,7 +119,22 @@ enum SupportPaths {
             let entries = (try? FileManager.default.contentsOfDirectory(
                 at: directory, includingPropertiesForKeys: nil
             )) ?? []
-            return entries.filter { $0.lastPathComponent.hasPrefix("notproton") }
+            return entries.filter { folder in
+                if folder.lastPathComponent.hasPrefix("notproton") { return true }
+                // The test profiles and any private files must survive uninstall.
+                guard folder.lastPathComponent == SupportedRunners.isotopeName,
+                      (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+                      let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
+                      names.contains("run"),
+                      Set(names).isSubset(of: ["run", "build", "flavor", "compatibilitytool.vdf", "toolmanifest.vdf"]),
+                      names.allSatisfy({ name in
+                          var info = stat()
+                          return lstat(folder.appending(path: name).path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+                      }) else { return false }
+                let tool = CompatTool(name: SupportedRunners.isotopeName, flavor: .rosetta, display: "Isotope")
+                let installed = InstalledTool(tool: tool, build: SupportedRunners.isotopeBuild)
+                return (try? DeploymentContent.checkLaunchers([installed], in: directory)) != nil
+            }
         }
 
         static var libraryFoldersVDF: URL { userData.appending(path: "steamapps/libraryfolders.vdf") }

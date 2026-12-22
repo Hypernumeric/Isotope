@@ -195,6 +195,74 @@ for (const form of Object.keys(FORMS)) {
   t.ok(JSON.stringify(shadowed) === JSON.stringify(nodes('CX_GRAPHICS_BACKEND=dxmt')),
        'a page naming its runtime and barrel o and t renders the same panel');
 
+  const GB = JSON.stringify([
+    { k: 'NOTPROTON_GBM', l: 'GbMatch', on: '1', off: '', dep: '', d: '', gb: 'dxmt' },
+    { k: 'NOTPROTON_GBX', l: 'GbExcl', on: '1', off: '', dep: '', d: '', gb: 'dxvk' },
+    { k: 'NOTPROTON_GBF', l: 'GbFree', on: '1', off: '', dep: '', d: '' },
+    { k: 'NOTPROTON_GBA', l: 'GbAuto', on: '1', off: '', dep: '', d: '', gb: 'auto' },
+    { k: 'NOTPROTON_GBD', l: 'GbDep', on: '1', off: '', dep: 'NOTPROTON_GBM', d: '' },
+    { k: 'NOTPROTON_GBX2', l: 'GbDepX', on: '1', off: '', dep: 'NOTPROTON_GBX', d: '' },
+    { k: 'NOTPROTON_GBG', l: 'GbGrand', on: '1', off: '', dep: 'NOTPROTON_GBD', d: '' },
+  ]).replace(/"(\w+)":/g, '$1:');
+  const { render: GF } = panel(emit, form, undefined,
+                               { ready: '{}', feats: GB });
+  const gnodes = opts => walk(GF({ details: details(opts + ' %command%') }));
+  const glabels = opts => gnodes(opts).filter(x => x.type === 'Toggle')
+    .map(x => x.props.label);
+  t.ok(glabels('CX_GRAPHICS_BACKEND=dxmt').includes('GbMatch'),
+       'a matching backend shows its row');
+  t.ok(!glabels('CX_GRAPHICS_BACKEND=dxmt').includes('GbExcl'),
+       'an excluded backend hides its row');
+  t.ok(glabels('CX_GRAPHICS_BACKEND=dxmt').includes('GbFree'),
+       'a row without a backend list shows everywhere');
+  t.ok(glabels('').includes('GbAuto') && glabels('').includes('GbFree'),
+       'automatic selection shows auto and unrestricted rows');
+  t.ok(!glabels('').includes('GbMatch'),
+       'automatic selection hides a dxmt-only row');
+  const savedChain = ' NOTPROTON_GBM=1 NOTPROTON_GBD=1 NOTPROTON_GBG=1';
+  const hidden = glabels('CX_GRAPHICS_BACKEND=dxvk' + savedChain);
+  t.ok(glabels('CX_GRAPHICS_BACKEND=dxmt' + savedChain).includes('GbGrand'),
+       'a matching backend shows the enabled chain through the grandchild');
+  t.ok(!hidden.includes('GbDep'),
+       'a dependent of a hidden row stays hidden even when saved on');
+  t.ok(!hidden.includes('GbGrand'),
+       'a grandchild stays hidden while its parent row is hidden');
+  t.ok(glabels('CX_GRAPHICS_BACKEND=dxvk NOTPROTON_GBX=1').includes('GbDepX'),
+       'a dependent appears once its parent row shows and is on');
+  const conflict = glabels('NOTPROTON_DXVK=1 NOTPROTON_DXMT=1');
+  t.ok(conflict.includes('GbExcl') && !conflict.includes('GbMatch'),
+       'conflicting dxvk and dxmt switches let dxvk win over a dxmt-only row');
+
+  const AP = JSON.stringify([
+    { k: 'NOTPROTON_AP', l: 'ApRow', on: '1', off: '', dep: '', d: '',
+      ap: ['816090', '2272360'] },
+    { k: 'NOTPROTON_APD', l: 'ApDep', on: '1', off: '', dep: 'NOTPROTON_AP', d: '' },
+    { k: 'NOTPROTON_APF', l: 'ApFree', on: '1', off: '', dep: '', d: '' },
+  ]);
+  const { render: AF } = panel(emit, form, undefined, { ready: '{}', feats: AP });
+  const anodes = id => walk(AF({ details: details('NOTPROTON_AP=1 NOTPROTON_APD=1 %command%',
+                                                 { unAppID: id }) }));
+  const alabels = id => anodes(id).filter(x => x.type === 'Toggle')
+    .map(x => x.props.label);
+  t.ok(alabels(816090).includes('ApRow'), 'a matching game shows the row');
+  t.ok(alabels(816090).includes('ApDep'),
+       'the dependent appears for a matching game with its parent enabled');
+  t.ok(alabels(2272360).includes('ApRow'), 'the second target shows the row');
+  t.ok(!alabels(999999).includes('ApRow'), 'an unrelated game hides the row');
+  t.ok(!alabels(999999).includes('ApDep'),
+       'the dependent disappears for an unrelated game');
+  t.ok(alabels(999999).includes('ApFree'),
+       'unrestricted rows remain visible to every game');
+  const big = Array.from({ length: 128 }, (_, i) => String(1000000 + i));
+  const AP2 = JSON.stringify([
+    { k: 'NOTPROTON_AP2', l: 'Ap128', on: '1', off: '', dep: '', d: '', ap: big },
+  ]);
+  const { render: AF2 } = panel(emit, form, undefined, { ready: '{}', feats: AP2 });
+  const a2 = id => walk(AF2({ details: details('', { unAppID: id }) }))
+    .some(x => x.type === 'Toggle' && x.props.label === 'Ap128');
+  t.ok(a2(1000127), 'the 128th target matches');
+  t.ok(!a2(1000128), 'the 129th target does not match');
+
   failed += t.failed;
 }
 console.log(failed ? `\n${failed} failure(s)` : '\nboth shapes pass');

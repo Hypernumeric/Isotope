@@ -7,15 +7,18 @@ struct NotProtonApp: App {
     @State private var status = SystemStatus()
     @State private var prefixes = PrefixesModel()
     @State private var pane: Pane = .status
-    private let updater = AppUpdater()
+    @State private var profiles = ProfileEditorSession.packaged()
 
     init() {
         AppLog.start()
+        if let executable = Bundle.main.executableURL {
+            RebuildPrefixCommand.refreshExecutableRecord(executable, in: SupportPaths.support)
+        }
     }
 
     var body: some Scene {
-        Window("NotNotProton", id: "main") {
-            RootView(pane: $pane)
+        Window("Isotope", id: "main") {
+            RootView(pane: $pane, profiles: profiles)
                 .environment(status)
                 .environment(prefixes)
                 .frame(minWidth: 720, minHeight: 460)
@@ -33,30 +36,29 @@ struct NotProtonApp: App {
     private var menus: some Commands {
         CommandGroup(replacing: .newItem) {}
 
-        CommandGroup(after: .appInfo) {
-            Button("Check for Updates…") { updater.check() }
-        }
-
         CommandGroup(after: .sidebar) {
-            Button("Status") { pane = .status }
+            Button("Home") { pane = .status }
                 .keyboardShortcut("1", modifiers: .command)
             Button("Prefixes") { pane = .prefixes }
                 .keyboardShortcut("2", modifiers: .command)
             Button("Prefix Backups") { pane = .backups }
                 .keyboardShortcut("3", modifiers: .command)
+            Button("Profiles") { pane = .profiles }
+                .keyboardShortcut("4", modifiers: .command)
 
             Divider()
 
             Button("Refresh") {
                 Task {
                     switch pane {
+                    case .profiles: profiles?.refresh()
                     case .status: await status.refresh()
                     case .prefixes, .backups: await prefixes.load()
                     }
                 }
             }
             .keyboardShortcut("r", modifiers: .command)
-            .disabled(pane == .status ? !status.isIdle : prefixes.isLoading)
+            .disabled(pane == .status ? !status.isIdle : (pane == .profiles ? profiles == nil : prefixes.isLoading))
 
             Divider()
         }

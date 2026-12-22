@@ -67,14 +67,45 @@ const fieldButton = (ns, re) => { const f = settingsRow(ns, re); return f && f.p
 const field = (ns, label) => ns.find(x => x.type === 'FieldDropdown' && x.props.label === label);
 const row = (ns, label) => ns.find(x => x.type === 'Toggle' && x.props.label === label);
 
-function openPage(form, builds, { tool, reply, data } = {}) {
+function openPage(form, builds, { tool, reply, data, pluginHome } = {}) {
   const g = data ? { document: { documentElement: { lang: 'en' } } } : globalsWith(SAVED);
   if (builds) g.MSCXBuilds = JSON.parse(JSON.stringify(builds));
   if (tool !== undefined) g.MSCXDefaultTool = tool;
   const h = hooks();
   const sent = connect(g, h, reply);
-  const page = panel(emit, form, g, { fexTools: FEX_TOOLS, data }).defaultsPage;
+  const page = panel(emit, form, g, { fexTools: FEX_TOOLS, data, pluginHome }).defaultsPage;
   return { g, h, sent, r: () => h.render(page) };
+}
+
+function refusalCases(form) {
+  if (form === 'component') return 0;
+  const fs = require('fs'), path = require('path');
+  const t = runner(form + ' refused plugins');
+  const pluginHome = fs.mkdtempSync(path.join(require('os').tmpdir(), 'np-refused-'));
+  try {
+    const dir = path.join(pluginHome, 'Library/Application Support/notproton/plugins');
+    fs.mkdirSync(dir, {recursive: true});
+    const notice = () => openPage(form, BUILDS, {pluginHome}).r().find(x =>
+      x.type === 'Field' && / not loaded$/.test(x.props.label));
+    t.ok(!notice(), 'empty folder has no warning');
+    const scoped = path.join(dir, 'scope.conf');
+    fs.writeFileSync(scoped, 'key=NOTPROTON_PROC\nlabel=Scoped\nprocesses=My Game.exe\n');
+    const warning = notice();
+    t.ok(warning && warning.props.description[0].props.children ===
+      'scope.conf: Process targeting is not supported', 'process restriction explained');
+    fs.unlinkSync(scoped);
+    const first = `00-"$'broken.conf`;
+    fs.writeFileSync(path.join(dir, first), 'label=Missing key\n');
+    const one = notice();
+    t.ok(one && one.props.label === 'A plugin was not loaded' &&
+      one.props.description[0].props.children === first + ': Missing plugin key', 'literal filename and reason');
+    for (let i = 1; i < 9; ++i) fs.writeFileSync(path.join(dir, `0${i}.conf`), 'name=\n');
+    const many = notice();
+    const lines = many ? many.props.description.map(x => x.props.children) : [];
+    t.ok(many && many.props.label === '9 plugins were not loaded' && lines.length === 9 &&
+      lines[7] === '07.conf: Invalid plugin name' && lines[8] === 'and 1 more', 'refusal overflow is counted');
+  } finally { fs.rmSync(pluginHome, {recursive: true, force: true}); }
+  return t.failed;
 }
 
 function oneKindCases(form) {
@@ -455,6 +486,7 @@ for (const form of Object.keys(FORMS)) {
     failed += t.failed;
   }
   failed += await buildCases(form);
+  failed += refusalCases(form);
   failed += oneKindCases(form);
   failed += defaultToolCases(form);
   failed += splicedCases(form);

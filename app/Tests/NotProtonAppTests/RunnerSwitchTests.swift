@@ -12,6 +12,7 @@ struct RunnerPrepareTests {
     private static let preview41069 = SupportedRunners.all.first { $0.id == "27.0.0.41069" }!
     private static let fex41069 = SupportedRunners.all.first { $0.id == "27.0.0.41069-fex" }!
 
+    private static let wineHQ = SupportedRunners.all.first { $0.id == DXMTVariant.buildID }!
     private static let runScript = Data("#!/bin/sh\n".utf8)
 
     private final class Calls: @unchecked Sendable {
@@ -119,6 +120,245 @@ struct RunnerPrepareTests {
             #expect(try Data(contentsOf: run) == Self.runScript)
             #expect(FileManager.default.isExecutableFile(atPath: run.path))
         }
+    }
+
+    @Test("Recreating a missing launcher is reported even when the tool list is unchanged")
+    func reportsLauncherRepair() throws {
+        let runners = try makeRunners(cloning: [Self.release])
+        defer { try? FileManager.default.removeItem(at: runners) }
+        _ = try prepare(Self.release, runners: runners, calls: Calls())
+        let tool = SupportedRunners.tools(for: [Self.release])[0].name
+        let run = runners.appending(path: "compatibilitytools.d/\(tool)/run")
+        try FileManager.default.moveItem(at: run, to: runners.appending(path: "backup"))
+        let repair = try prepare(Self.release, runners: runners, calls: Calls())
+        #expect(try Data(contentsOf: run) == Self.runScript)
+        #expect(!repair.stagedNothing)
+    }
+
+    @Test("Setup replaces a stale launcher with the current script")
+    func replacesStaleLauncher() throws {
+        let runners = try makeRunners(cloning: [Self.wineHQ])
+        defer { try? FileManager.default.removeItem(at: runners) }
+        _ = try prepare(Self.wineHQ, runners: runners, calls: Calls())
+        let tool = SupportedRunners.tools(for: [Self.wineHQ])[0].name
+        let run = runners.appending(path: "compatibilitytools.d/\(tool)/run")
+        try Data("stale\n".utf8).write(to: run)
+        let outcome = try prepare(Self.wineHQ, runners: runners, calls: Calls())
+        #expect(try Data(contentsOf: run) == Self.runScript)
+        #expect(outcome.launcherCreated)
+    }
+
+    @Test("Refreshing WineHQ leaves another installed WineHQ launcher's contents and mode alone")
+    func refreshesOnlySelectedWineHQ() throws {
+        let other = try #require(SupportedRunners.build(id: "winehq-11.15"))
+        let runners = try makeRunners(cloning: [Self.wineHQ, other])
+        defer { try? FileManager.default.removeItem(at: runners) }
+        _ = try prepare(Self.wineHQ, runners: runners, calls: Calls())
+        let name = try #require(SupportedRunners.tools(for: [other]).first?.name)
+        let run = runners.appending(path: "compatibilitytools.d/\(name)/run")
+        let bytes = Data("unselected".utf8)
+        try bytes.write(to: run)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: run.path)
+        let outcome = try prepare(Self.wineHQ, runners: runners, calls: Calls())
+        #expect(!outcome.launcherCreated)
+        #expect(try Data(contentsOf: run) == bytes)
+        #expect(!FileManager.default.isExecutableFile(atPath: run.path))
+    }
+
+    @Test("Setup refuses to create another WineHQ launcher's missing script through a directory link")
+    func refusesLinkedMissingLauncher() throws {
+        let other = try #require(SupportedRunners.build(id: "winehq-11.15"))
+        let runners = try makeRunners(cloning: [Self.wineHQ, other])
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: runners) }
+        let compat = runners.appending(path: "compatibilitytools.d")
+        let target = runners.appending(path: "outside")
+        let name = try #require(SupportedRunners.tools(for: [other]).first?.name)
+        try fm.createDirectory(at: compat, withIntermediateDirectories: true)
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: compat.appending(path: name), withDestinationURL: target)
+        let failure = #expect(throws: StepFailure.self) {
+            try prepare(Self.wineHQ, runners: runners, calls: Calls())
+        }
+        #expect(failure?.detail.contains("launcher path") == true)
+        #expect(try fm.contentsOfDirectory(atPath: target.path).isEmpty)
+        #expect(toolList(runners) == nil)
+    }
+
+    @Test("Setup restores executable permissions on an existing launcher")
+    func restoresLauncherPermissions() throws {
+        let runners = try makeRunners(cloning: [Self.wineHQ])
+        defer { try? FileManager.default.removeItem(at: runners) }
+        _ = try prepare(Self.wineHQ, runners: runners, calls: Calls())
+        let tool = SupportedRunners.tools(for: [Self.wineHQ])[0].name
+        let run = runners.appending(path: "compatibilitytools.d/\(tool)/run")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: run.path)
+        _ = try prepare(Self.wineHQ, runners: runners, calls: Calls())
+        #expect(FileManager.default.isExecutableFile(atPath: run.path))
+    }
+
+    @Test("Setup leaves an already-current launcher unchanged")
+    func leavesCurrentLauncherUnchanged() throws {
+        let runners = try makeRunners(cloning: [Self.wineHQ])
+        defer { try? FileManager.default.removeItem(at: runners) }
+        _ = try prepare(Self.wineHQ, runners: runners, calls: Calls())
+        let tool = SupportedRunners.tools(for: [Self.wineHQ])[0].name
+        let run = runners.appending(path: "compatibilitytools.d/\(tool)/run")
+        let before = try FileManager.default.attributesOfItem(atPath: run.path)[.modificationDate] as? Date
+        let outcome = try prepare(Self.wineHQ, runners: runners, calls: Calls())
+        #expect(try Data(contentsOf: run) == Self.runScript)
+        #expect(!outcome.launcherCreated)
+        #expect(try FileManager.default.attributesOfItem(atPath: run.path)[.modificationDate] as? Date == before)
+    }
+
+    // MARK: - Downgrade guard
+
+    private func writeRecord(_ build: DeploymentContent.Build, at url: URL) throws {
+        try JSONEncoder().encode(build).write(to: url)
+    }
+
+    @Test("Runner setup refuses a downgrade before cloning or changing any destinations")
+    func refusesBeforeCloning() throws {
+        let root = try scratchDirectory("runner-preflight")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let version = root.appending(path: "dylib.version")
+        let record = DeploymentContent.record(beside: version)
+        try writeRecord(.init(version: "2.0", builtAt: 100), at: record)
+        let compat = root.appending(path: "compatibilitytools.d")
+        let tool = SupportedRunners.tools(for: [Self.wineHQ])[0]
+        let script = compat.appending(path: "\(tool.name)/run")
+        let sentinel = Data("new launcher".utf8)
+        try atomicReplace(script, with: sentinel, step: "test")
+        let before = try FileManager.default.subpathsOfDirectory(atPath: root.path).sorted()
+        let install = CrossOverInstall(bundle: root.appending(path: "missing.app"),
+                                       releaseVersion: nil, support: .supported(Self.wineHQ))
+        let error = try #require(throws: StepFailure.self) {
+            try RunnerSetup.run(from: install, replacingExisting: true, version: "1.0",
+                                deployedVersion: version, app: root.appending(path: "Steam.app"),
+                                compatTools: compat, report: { _ in Issue.record("reached clone") })
+        }
+        #expect(error.step == RunnerSetup.prepareStep)
+        #expect(error.detail.contains("newer build"))
+        #expect(try FileManager.default.subpathsOfDirectory(atPath: root.path).sorted() == before)
+        #expect(try Data(contentsOf: script) == sentinel)
+        #expect(try DeploymentContent.readBuild(at: record) == .init(version: "2.0", builtAt: 100))
+    }
+
+    @Test("Setup will not claim a user's WineHQ launcher or follow links",
+          arguments: ["custom", "runLink", "directoryLink"])
+    func refusesForeignLauncher(_ kind: String) throws {
+        let root = try scratchDirectory("launcher-ownership")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let compat = root.appending(path: "compatibilitytools.d")
+        let tool = compat.appending(path: SupportedRunners.tools(for: [Self.wineHQ])[0].name)
+        let other = root.appending(path: "other")
+        let fm = FileManager.default
+        let custom = Data("#!/bin/sh\nexec my-wine\n".utf8)
+        try atomicReplace(other.appending(path: "run"), with: custom, step: "test")
+        try fm.createDirectory(at: compat, withIntermediateDirectories: true)
+        if kind == "directoryLink" {
+            try fm.createSymbolicLink(at: tool, withDestinationURL: other)
+        } else {
+            try fm.createDirectory(at: tool, withIntermediateDirectories: true)
+            if kind == "runLink" {
+                try fm.createSymbolicLink(at: tool.appending(path: "run"), withDestinationURL: other.appending(path: "run"))
+            } else {
+                try custom.write(to: tool.appending(path: "run"))
+            }
+        }
+        let install = CrossOverInstall(bundle: root.appending(path: "missing.app"),
+                                       releaseVersion: nil, support: .supported(Self.wineHQ))
+        let error = try #require(throws: StepFailure.self) {
+            try RunnerSetup.run(from: install, deployedVersion: root.appending(path: "dylib.version"),
+                                app: root.appending(path: "Steam.app"), compatTools: compat,
+                                report: { _ in Issue.record("reached clone") })
+        }
+        #expect(error.detail.contains("launcher path"))
+        #expect(try Data(contentsOf: tool.appending(path: "run")) == custom)
+        #expect(try Data(contentsOf: other.appending(path: "run")) == custom)
+        #expect(!fm.fileExists(atPath: root.appending(path: "runners").path))
+    }
+
+    @Test("Newer installed version is rejected")
+    func rejectsNewerInstalledVersion() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "downgrade-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try writeRecord(DeploymentContent.Build(version: "2.0", builtAt: 100), at: DeploymentContent.record(beside: dir.appending(path: "version")))
+        #expect(throws: StepFailure.self) {
+            try RunnerSetup.checkDeployment(bundled: DeploymentContent.Build(version: "1.0", builtAt: 100),
+                                            deployedVersion: dir.appending(path: "version"))
+        }
+    }
+
+    @Test("Same version with newer build timestamp is rejected")
+    func rejectsNewerTimestamp() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "downgrade-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try writeRecord(DeploymentContent.Build(version: "1.0", builtAt: 200), at: DeploymentContent.record(beside: dir.appending(path: "version")))
+        #expect(throws: StepFailure.self) {
+            try RunnerSetup.checkDeployment(bundled: DeploymentContent.Build(version: "1.0", builtAt: 100),
+                                            deployedVersion: dir.appending(path: "version"))
+        }
+    }
+
+    @Test("Newer legacy version without a build record is rejected")
+    func rejectsNewerLegacyVersion() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "downgrade-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("2.0".utf8).write(to: dir.appending(path: "version"))
+        #expect(throws: StepFailure.self) {
+            try RunnerSetup.checkDeployment(bundled: DeploymentContent.Build(version: "1.0", builtAt: 100),
+                                            deployedVersion: dir.appending(path: "version"))
+        }
+    }
+
+    @Test("Corrupt build record is rejected")
+    func rejectsCorruptRecord() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "downgrade-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("not json".utf8).write(to: DeploymentContent.record(beside: dir.appending(path: "version")))
+        #expect(throws: Swift.Error.self) {
+            try RunnerSetup.checkDeployment(bundled: DeploymentContent.Build(version: "1.0", builtAt: 100),
+                                            deployedVersion: dir.appending(path: "version"))
+        }
+    }
+
+    @Test("An unreadable legacy version or linked build record is not a fresh setup",
+          arguments: ["dylib.version", "install-build.json", "launcher-build.json"])
+    func rejectsLinkedMetadata(_ name: String) throws {
+        let root = try scratchDirectory("linked-metadata")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let version = root.appending(path: "dylib.version")
+        let link = root.appending(path: name)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appending(path: "absent"))
+        let install = CrossOverInstall(bundle: root.appending(path: "missing.app"),
+                                       releaseVersion: nil, support: .supported(Self.wineHQ))
+        let error = try #require(throws: StepFailure.self) {
+            try RunnerSetup.run(from: install, deployedVersion: version, app: root.appending(path: "Steam.app"),
+                                compatTools: root.appending(path: "compat"), report: { _ in Issue.record("reached clone") })
+        }
+        #expect(error.detail.contains("record is invalid"))
+        #expect(try FileManager.default.subpathsOfDirectory(atPath: root.path) == [name])
+    }
+
+    @Test("Equal, older and absent installed metadata are allowed")
+    func allowsEqualOlderAndAbsent() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "downgrade-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bundled = DeploymentContent.Build(version: "1.0", builtAt: 100)
+        let record = DeploymentContent.record(beside: dir.appending(path: "version"))
+        let version = dir.appending(path: "version")
+        try writeRecord(bundled, at: record)
+        try RunnerSetup.checkDeployment(bundled: bundled, deployedVersion: version)
+        try writeRecord(DeploymentContent.Build(version: "0.9", builtAt: 50), at: record)
+        try RunnerSetup.checkDeployment(bundled: bundled, deployedVersion: version)
+        try FileManager.default.removeItem(at: record)
+        try RunnerSetup.checkDeployment(bundled: bundled, deployedVersion: version)
     }
 
     @Test("A tool's existing run script is left alone")

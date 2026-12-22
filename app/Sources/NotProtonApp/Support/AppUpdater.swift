@@ -1,26 +1,13 @@
-import Sparkle
+import Foundation
 
+/// Isotope updater isolation (Issue #4).
+///
+/// The inherited upstream NotNotProton Sparkle feed (SUFeedURL) and signing
+/// key (SUPublicEDKey) were removed from app/Info.plist, so no automatic or
+/// manual update check can run. Kept as a no-op seam so call sites stay
+/// stable until Isotope has its own reviewed, signed feed.
 @MainActor
 final class AppUpdater {
 
-    private let controller: SPUStandardUpdaterController
-
-    init() {
-        #if DEBUG
-        let scheduling = false
-        #else
-        let scheduling = true
-        #endif
-        controller = SPUStandardUpdaterController(
-            startingUpdater: scheduling,
-            updaterDelegate: nil,
-            userDriverDelegate: nil
-        )
-    }
-
-    func check() {
-        #if !DEBUG
-        controller.checkForUpdates(nil)
-        #endif
-    }
+    func check() {}
 }

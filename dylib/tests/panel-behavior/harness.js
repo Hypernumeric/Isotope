@@ -27,13 +27,16 @@ const barrelFor = emit => Object.fromEntries(
 const FORMS = {
   component: { react: '\u0004', barrel: '\u0005' },
   statement: { react: '\u0003', barrel: '\u0004' },
+  'statement-ui': { react: '\u0003', ui: true },
 };
 
 // `fallback` and `fexTools` stand in for what the hook sets before the transform.
 function panel(emit, form, globals = { document: { documentElement: { lang: 'en' } } },
                { fallback = 'notproton', fexTools = [], names = ['R0', 'B0'], data = false, drop = [],
-                 ready, feats } = {}) {
+                 ready, feats, pluginHome } = {}) {
   const env = { ...process.env };
+  delete env.NP_TEST_PLUGIN_HOME;
+  if (pluginHome) env.NP_TEST_PLUGIN_HOME = env.HOME = pluginHome;
   if (ready !== undefined) env.NP_TEST_READY = ready;
   if (feats !== undefined) env.NP_TEST_FEATS = feats;
   const raw = execFileSync(emit, [form + (data ? '-data' : ''), fallback, ...fexTools],
@@ -41,7 +44,8 @@ function panel(emit, form, globals = { document: { documentElement: { lang: 'en'
   const barrel = barrelFor(emit);
   for (const n of drop) delete barrel[n];
   const f = FORMS[form];
-  const body = expand(raw, { [f.react]: names[0], [f.barrel]: names[1] });
+  const body = expand(raw, f.ui ? { [f.react]: names[0] } : { [f.react]: names[0], [f.barrel]: names[1] });
+  if (f.ui && !('MSCXUI' in globals)) globals.MSCXUI = barrel;
   const src = form === 'component' ? 'var ' + body.replace(/,$/, '') : body.replace(/;$/, '');
   const written = [];
   const SteamClient = {

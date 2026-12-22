@@ -28,7 +28,7 @@ static const char *last_map_tool;
 void *np_compat_manager(void) { return fake_manager; }
 
 uint32_t np_compat_tool_off(uint32_t ref) {
-    if (ref < 0x58) return ref;
+    if (ref < 0x58) return (ref >= 0x24 && stub_tool_shift == 16) ? ref + 8 : ref;
     return (uint32_t)((int32_t)ref + stub_tool_shift);
 }
 
@@ -88,6 +88,9 @@ void np_compat_map_tool(void *mgr, uint32_t appid, const char *name) {
 }
 
 void np_compat_force_enable(void *mgr) { (void)mgr; }
+const char *np_compat_tool_name(const void *tool) {
+    return tool ? *(const char *const *)((const uint8_t *)tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) : NULL;
+}
 
 const char *np_compat_tool_dir(void) { return "/fake/tool"; }
 const char *np_compat_tool_commandline(void) { return "/fake/run %verb%"; }
@@ -451,6 +454,20 @@ static void offered_cases(void) {
     decode_reply(&r);
     check(r.count == 1, "one tool that converts from windows is offered");
     check(strcmp(r.tools[0].name, "crossover") == 0, "the offered tool is the one that converts from windows");
+
+    // The Steam 1797451042 tool name and platform moved independently.
+    reset();
+    stub_tool_shift = 16;
+    stub_platforms_val = COMPAT_PLATFORM_WINDOWS;
+    build_tools(tools, 1);
+    memset(fake_entries, 0, sizeof fake_entries);
+    *(const char **)(fake_entries + 0x48) = "isotope-proton";
+    *(const char **)(fake_entries + 0x58) = "Isotope";
+    *(uint32_t *)(fake_entries + 0x90) = COMPAT_PLATFORM_WINDOWS;
+    rc = get_compat_tools(build_request(REQ_HAS_APPID, 7), (uintptr_t)response_buf);
+    decode_reply(&r);
+    check(rc == RESULT_OK && r.count == 1 && !strcmp(r.tools[0].name, "isotope-proton"),
+          "the new Steam picker gets Isotope from the moved name slot");
 
     // A tool that converts from linux is not offered to a windows-only app.
     reset();

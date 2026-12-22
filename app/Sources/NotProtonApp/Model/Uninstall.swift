@@ -31,22 +31,23 @@ struct UninstallOutcome: Sendable {
     var partialRemoval: String? {
         guard !unreachableSteam.isEmpty else { return nil }
         return unreachableSteam.map {
-            String(localized: "NotNotProton has been partially removed, because Steam at \($0.path(percentEncoded: false)) cannot be found. Delete that copy of Steam and reinstall it to fully remove NotNotProton.")
+            String(localized: "Isotope has been partially removed, because Steam at \($0.path(percentEncoded: false)) cannot be found. Delete that copy of Steam and reinstall it to fully remove Isotope.")
         }.joined(separator: "\n\n")
     }
 }
 
 enum Uninstall {
-    static let step = String(localized: "Remove NotNotProton")
+    static let step = String(localized: "Remove Isotope")
 
     static func confirmation(modifications: SteamModifications = .shared) -> String {
         let missing = ((try? modifications.paths()) ?? []).filter { SupportPaths.Steam.isUnreachable($0) }
+        let kept = String(localized: "Plugins, plugin settings and your profile files are kept.")
         guard !missing.isEmpty else {
-            return String(localized: "Steam is restored to its unmodified state and NotNotProton is removed, including the compatibility tool that lives inside the Steam folder. Windows games and Steam Play prefixes are not removed.")
+            return String(localized: "Steam is restored to its unmodified state and Isotope is removed, including the compatibility tool that lives inside the Steam folder. Windows games and Steam Play prefixes are not removed.") + " " + kept
         }
-        return missing.map {
-            String(localized: "Steam at \($0.path(percentEncoded: false)) isn't connected, so NotNotProton can't be removed from it. All other NotNotProton data is removed, except for Windows Games and prefixes.")
-        }.joined(separator: "\n\n")
+        return (missing.map {
+            String(localized: "Steam at \($0.path(percentEncoded: false)) isn't connected, so Isotope can't be removed from it. Windows games and Steam Play prefixes are not removed.")
+        } + [kept]).joined(separator: "\n\n")
     }
 
     typealias Repair = @Sendable (URL, @escaping @Sendable (RepairPhase) -> Void) async throws -> Void
@@ -63,6 +64,7 @@ enum Uninstall {
             SupportPaths.support,
             SupportPaths.packageDownloads.deletingLastPathComponent(),
         ],
+        supportRoot: URL = SupportPaths.support,
         libraries: [SteamLibrary] = PrefixStore.libraries(),
         modifications: SteamModifications = .shared,
         lockFolder: URL = SupportPaths.applicationSupport,
@@ -140,7 +142,7 @@ enum Uninstall {
         _ = try UpdateBlock.remove(from: updateBlocks)
         report(.removing)
         var removed = try remove(
-            legacyCompat: legacyCompat, compatTools: compatTools, directories: directories
+            legacyCompat: legacyCompat, compatTools: compatTools, directories: directories, supportRoot: supportRoot
         )
         removed += try removeSteamDLLLinks(to: legacyCompat, in: libraries)
         let templateFailures = RunnerInstaller.removePrefixTemplates(
@@ -190,13 +192,28 @@ enum Uninstall {
         return true
     }
 
-    static func remove(legacyCompat: URL, compatTools: [URL], directories: [URL]) throws -> [String] {
+    static func remove(legacyCompat: URL, compatTools: [URL], directories: [URL], supportRoot: URL) throws -> [String] {
         let files = FileManager.default
         var removed: [String] = []
 
         for target in [legacyCompat] + compatTools + directories {
             let path = target.path(percentEncoded: false)
             guard files.fileExists(atPath: path) else { continue }
+            if target.standardizedFileURL == supportRoot.standardizedFileURL {
+                // Preserve user data, including profiles/backups, but not managed Steam backups.
+                let type = try files.attributesOfItem(atPath: path)[.type] as? FileAttributeType
+                if type == .typeSymbolicLink { continue }
+                let kept: Set<String> = ["plugins", "profiles", "show-all-plugins", "dismissed-fixes", "dismissed-marks"]
+                let names = try files.contentsOfDirectory(atPath: path)
+                if !kept.isDisjoint(with: names) {
+                    for name in names where !kept.contains(name) {
+                        let child = target.appending(path: name)
+                        try WriteRefused.catching(child.path(percentEncoded: false)) { try files.removeItem(at: child) }
+                        removed.append(name)
+                    }
+                    continue
+                }
+            }
             try WriteRefused.catching(path) { try files.removeItem(at: target) }
             removed.append(target.lastPathComponent)
         }

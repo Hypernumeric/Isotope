@@ -504,7 +504,7 @@ struct UninstallTests {
         try await Uninstall.run(
             app: app ?? layout.app, innerPlist: layout.innerPlist, updateBlocks: [layout.updateBlock],
             legacyCompat: layout.legacyCompat, compatTools: layout.compatTools,
-            directories: [layout.support, layout.caches], libraries: [],
+            directories: [layout.support, layout.caches], supportRoot: layout.support, libraries: [],
             modifications: layout.modifications, lockFolder: layout.root,
             repair: repair, stop: stop)
     }
@@ -706,5 +706,84 @@ struct UninstallTests {
                 repair: { _, _ in }, stop: { _, _ in false })
         }
         #expect(try String(contentsOf: sentinel, encoding: .utf8) == "keep")
+    }
+
+    @Test("Removal keeps user settings and nested profile backups on both passes")
+    func keepsProfileData() async throws {
+        let fixture = try layout()
+        let files = FileManager.default
+        defer { try? files.removeItem(at: fixture.root) }
+        let kept = ["plugins/x.conf", "profiles/games.json", "profiles/backups/profiles-a.json",
+                    "show-all-plugins", "dismissed-fixes", "dismissed-marks"]
+        let managed = ["runners/wine", "backups/steam.plist", "variants/winehq-staging-11.18/dxmt-v0.80/driver"]
+        for name in kept + managed {
+            let url = fixture.support.appending(path: name)
+            try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: url)
+        }
+        for _ in 0..<2 {
+            _ = try await remove(fixture)
+            for name in kept {
+                let url = fixture.support.appending(path: name)
+                #expect((try? Data(contentsOf: url)) == Data(name.utf8), "lost \(name)")
+            }
+            for name in managed { #expect(!files.fileExists(atPath: fixture.support.appending(path: name).path)) }
+        }
+    }
+
+    @Test("Uninstall never traverses a linked support root")
+    func linkedRoot() throws {
+        let fixture = try layout(signable: false)
+        let files = FileManager.default
+        defer { try? files.removeItem(at: fixture.root) }
+        let link = fixture.root.appending(path: "linked-support")
+        try files.createSymbolicLink(at: link, withDestinationURL: fixture.support)
+        try files.createDirectory(at: fixture.support.appending(path: "profiles"), withIntermediateDirectories: true)
+        _ = try Uninstall.remove(legacyCompat: fixture.legacyCompat, compatTools: [], directories: [link], supportRoot: link)
+        #expect(try files.destinationOfSymbolicLink(atPath: link.path) == fixture.support.path)
+        #expect(try Data(contentsOf: fixture.support.appending(path: "dylib.version")) == Data("1\n".utf8))
+    }
+
+    @Test("Uninstall removes ordinary support content")
+    func ordinaryCleanup() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("uninstall-clean-\(UUID().uuidString)")
+        let support = root.appendingPathComponent("notproton")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: support.appending(path: "dylib.version"))
+        _ = try Uninstall.remove(legacyCompat: root.appending(path: "legacy"), compatTools: [], directories: [support], supportRoot: support)
+        #expect(!FileManager.default.fileExists(atPath: support.appending(path: "dylib.version").path))
+    }
+
+    @Test("Symlinked directories are never removed or spared into")
+    func symlinkSafety() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("uninstall-link-\(UUID().uuidString)")
+        let support = root.appendingPathComponent("notproton")
+        let outside = root.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("outside".utf8).write(to: outside.appending(path: "keep.txt"))
+        try FileManager.default.createSymbolicLink(at: support.appending(path: "plugins"),
+                                                  withDestinationURL: outside)
+        _ = try Uninstall.remove(legacyCompat: root.appending(path: "legacy"), compatTools: [], directories: [support],
+                                 supportRoot: support)
+        #expect(FileManager.default.fileExists(atPath: outside.appending(path: "keep.txt").path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: support.appending(path: "plugins").path)) != nil)
+    }
+
+    @Test("Repeated uninstalls are safe")
+    func repeated() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("uninstall-repeat-\(UUID().uuidString)")
+        let support = root.appendingPathComponent("notproton")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        let setting = support.appending(path: "show-all-plugins")
+        try Data("plugin".utf8).write(to: setting)
+        for _ in 0..<2 {
+            _ = try Uninstall.remove(legacyCompat: root.appending(path: "legacy"), compatTools: [],
+                                     directories: [support], supportRoot: support)
+        }
+        #expect(try Data(contentsOf: setting) == Data("plugin".utf8))
     }
 }

@@ -160,11 +160,13 @@ struct StatusRow: View {
 
 struct StatusView: View {
     @Environment(SystemStatus.self) private var status
+    @State private var showManualSetup = false
+    @State private var pendingSetup: GuidedSetup?
     @State private var wine = WineBuilds()
     @State private var layers = GraphicsBackends()
 
     private static let updateBlockPrompt =
-        String(localized: "Steam client updates may break NotNotProton. If you don't want to wait for NotNotProton to be updated to be compatible with future Steam versions at the cost of not getting updates to the Steam client, you can stop the Steam client from updating itself.")
+        String(localized: "Steam client updates may break Isotope. If you don't want to wait for Isotope to be updated to be compatible with future Steam versions at the cost of not getting updates to the Steam client, you can stop the Steam client from updating itself.")
 
     var body: some View {
         Group {
@@ -175,7 +177,7 @@ struct StatusView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle("Status")
+        .navigationTitle("Home")
         .toolbar {
             #if compiler(>=6.4)
                 // .visibilityPriority arrives with the SDK that has macOS 26.1.
@@ -188,6 +190,20 @@ struct StatusView: View {
             #else
                 ToolbarItem(placement: .primaryAction) { refreshButton }
             #endif
+        }
+        .confirmationDialog("Set up Isotope?", isPresented: Binding(
+            get: { pendingSetup != nil },
+            set: { if !$0 { pendingSetup = nil } }
+        ), titleVisibility: .visible, presenting: pendingSetup) { plan in
+            Button("Set Up Isotope") {
+                guard !wine.isBusy, !layers.isBusy else { return }
+                Task { await status.installGuided(plan) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { plan in
+            let source = plan.wine.map { "Use WineHQ Staging 11.18 at \($0.path)." }
+                ?? "Download WineHQ Staging 11.18 to ~/Applications."
+            Text("\(source) Download DXMT and Steam components, then modify and re-sign \(plan.app.path) to add Isotope. macOS may ask for controller permission again. Keep Steam closed until setup finishes. You can restore Steam with Repair Steam.")
         }
         .confirmationDialog(
             String(localized: "Block Steam client updates?"),
@@ -212,7 +228,7 @@ struct StatusView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                String(localized: "This will restore Steam itself to its original state but does not remove the support components used by NotNotProton.")
+                String(localized: "This will restore Steam itself to its original state but does not remove the support components used by Isotope.")
             )
         }
         .confirmationDialog(
@@ -230,7 +246,7 @@ struct StatusView: View {
             Text("CrossOver itself is not removed.")
         }
         .confirmationDialog(
-            String(localized: "Remove everything NotNotProton has created?"),
+            String(localized: "Remove everything Isotope has created?"),
             isPresented: asking(.removeEverything),
             titleVisibility: .visible
         ) {
@@ -295,6 +311,8 @@ struct StatusView: View {
                 }
             }
 
+            let plan = GuidedSetup.plan(snapshot, app: SupportPaths.Steam.app)
+            let firstInstall = GuidedSetup.isFirstInstall(snapshot)
             Section("Steam") {
                 StatusRow(
                     title: String(localized: "Location"),
@@ -305,45 +323,63 @@ struct StatusView: View {
                         isEnabled: status.isIdle
                     ) { Task { await status.chooseSteam() } }
                 )
-                steamRow(snapshot.steam, payload: snapshot.payload)
+                if let plan {
+                    StatusRow(title: "Isotope", value: "WineHQ Staging 11.18 and DXMT",
+                              action: StatusAction(label: "Set Up Isotope", isProminent: true,
+                                                   isEnabled: status.canInstall && !wine.isBusy && !layers.isBusy) {
+                                  pendingSetup = plan
+                              })
+                } else if !firstInstall {
+                    steamRow(snapshot.steam, payload: snapshot.payload)
+                }
                 if snapshot.steamRunning {
                     StatusRow(
                         title: String(localized: "Steam is running"),
-                        value: String(localized: "Close Steam before continuing."),
+                        value: String(localized: "Quit Steam, then click Refresh to continue."),
                         tone: .info
                     )
                 }
-                updateBlockRow(snapshot.updateBlocked)
-                StatusRow(
-                    title: String(localized: "Controller permission"),
-                    value: String(localized: "Clear Steam's controller permission so macOS asks for it again."),
-                    action: StatusAction(
-                        label: String(localized: "Reset"),
-                        isEnabled: status.isIdle
-                    ) { Task { await status.resetControllerPermission() } }
-                )
-            }
-
-            Section {
-                crossOverSection(snapshot)
-            } header: {
-                Text("CrossOver")
-            } footer: {
-                HStack {
-                    Spacer()
-                    Button("Add Wine or CrossOver\u{2026}") { Task { await status.addCrossOver() } }
-                        .disabled(!status.isIdle)
-                        .help("Add a copy of Wine or CrossOver from another folder.")
+                DisclosureGroup("Advanced Steam settings") {
+                    updateBlockRow(snapshot.updateBlocked)
+                    StatusRow(
+                        title: String(localized: "Controller permission"),
+                        value: String(localized: "Clear Steam's controller permission so macOS asks for it again."),
+                        action: StatusAction(
+                            label: String(localized: "Reset"),
+                            isEnabled: status.isIdle
+                        ) { Task { await status.resetControllerPermission() } }
+                    )
                 }
             }
 
-            wineSection(snapshot)
+            if firstInstall {
+                Section {
+                    DisclosureGroup("Manual setup and repair", isExpanded: $showManualSetup) {
+                        if !snapshot.steamRunning {
+                            StatusRow(title: "Manual installation", value: "Choose components separately.",
+                                      action: installAction(prominent: false))
+                        }
+                    }
+                } footer: {
+                    Text("Set Up Isotope includes WineHQ and DXMT. After setup, select Isotope in the game’s Steam compatibility settings.")
+                }
+            }
+            if !firstInstall || showManualSetup {
+                Section("WineHQ") {
+                    if let recommended = WineBuilds.missing(from: snapshot.crossOver).first(where: { $0.buildID == DXMTVariant.buildID }) {
+                        wineRow(recommended)
+                    }
+                    crossOverSection(snapshot)
+                }
 
-            graphicsSection
+                graphicsSection
 
-            componentsSection(snapshot.payload)
+                wineSection(snapshot)
 
-            dangerSection
+                componentsSection(snapshot.payload)
+
+                dangerSection
+            }
         }
         .formStyle(.grouped)
     }
@@ -361,7 +397,7 @@ struct StatusView: View {
             )
             StatusRow(
                 title: String(localized: "Remove Everything"),
-                value: String(localized: "Remove NotNotProton and restore Steam to its original state."),
+                value: String(localized: "Remove Isotope and restore Steam to its original state."),
                 action: StatusAction(
                     label: String(localized: "Remove"),
                     role: .destructive,
@@ -382,7 +418,7 @@ struct StatusView: View {
         StatusAction(
             label: label,
             isProminent: prominent,
-            help: String(localized: "Install NotNotProton into Steam."),
+            help: String(localized: "Install Isotope into Steam."),
             isEnabled: status.canInstall
         ) {
             Task { await status.requestInstall() }
@@ -420,22 +456,22 @@ struct StatusView: View {
             }
             deploymentRow(.installed(version: version), payload: payload)
         case .newerInstalled:
-            StatusRow(title: "NotNotProton", value: String(localized: "A newer build is installed."), tone: .neutral,
-                      detail: String(localized: "Use the newer NotNotProton app to update or repair the installed files."))
+            StatusRow(title: "Isotope", value: String(localized: "A newer build is installed."), tone: .neutral,
+                      detail: String(localized: "Use the newer Isotope app to update or repair the installed files."))
         case .unavailable(let reason):
-            StatusRow(title: "NotNotProton", value: String(localized: "Could not check installed files."), tone: .warning, detail: reason)
+            StatusRow(title: "Isotope", value: String(localized: "Could not check installed files."), tone: .warning, detail: reason)
         case .update(let files):
-            StatusRow(title: "NotNotProton", value: String(localized: "Update available."), tone: .warning,
+            StatusRow(title: "Isotope", value: String(localized: "Update available."), tone: .warning,
                       detail: String(localized: "This app includes newer files than those installed for Steam."),
                       action: installAction(prominent: true, label: String(localized: "Update")))
                 .help(files.joined(separator: "\n"))
         case .repair(let files):
-            StatusRow(title: "NotNotProton", value: String(localized: "Installed files differ from this build."), tone: .warning,
+            StatusRow(title: "Isotope", value: String(localized: "Installed files differ from this build."), tone: .warning,
                       detail: String(localized: "Restore the files included with this app."),
                       action: installAction(prominent: true, label: String(localized: "Repair")))
                 .help(files.joined(separator: "\n"))
         case .unrecorded(let files):
-            StatusRow(title: "NotNotProton", value: String(localized: "Update available."), tone: .warning,
+            StatusRow(title: "Isotope", value: String(localized: "Update available."), tone: .warning,
                       detail: String(localized: "This app includes updated files for Steam."),
                       action: installAction(prominent: true, label: String(localized: "Update")))
                 .help(files.joined(separator: "\n"))
@@ -446,10 +482,10 @@ struct StatusView: View {
     private func deploymentRow(_ deployment: SteamDeployment, payload: PayloadState) -> some View {
         switch deployment {
         case .steamMissing:
-            StatusRow(title: "NotNotProton", value: String(localized: "Steam not found."), tone: .bad)
+            StatusRow(title: "Isotope", value: String(localized: "Steam not found."), tone: .bad)
         case .notInstalled:
             StatusRow(
-                title: "NotNotProton",
+                title: "Isotope",
                 value: String(localized: "Not installed."),
                 tone: .neutral,
                 action: installAction(prominent: true)
@@ -457,13 +493,13 @@ struct StatusView: View {
         case .installed(let version):
             if payload.isSteamComplete {
                 StatusRow(
-                    title: "NotNotProton",
+                    title: "Isotope",
                     value: String(localized: "Installed") + (version.map { " (\($0))" } ?? ""),
                     tone: .ok
                 )
             } else {
                 StatusRow(
-                    title: "NotNotProton",
+                    title: "Isotope",
                     value: String(localized: "Steam integration needs repair."),
                     tone: .warning,
                     detail: steamRepairDetail(payload),
@@ -472,17 +508,17 @@ struct StatusView: View {
             }
         case .outdated(_, let bundled):
             StatusRow(
-                title: "NotNotProton",
+                title: "Isotope",
                 value: String(localized: "Update available (\(bundled))."),
                 tone: .warning,
                 action: installAction(prominent: true)
             )
         case .foreign:
             StatusRow(
-                title: "NotNotProton",
+                title: "Isotope",
                 value: String(localized: "Another dylib is present."),
                 tone: .warning,
-                detail: String(localized: "Repair your Steam install before installing NotNotProton.")
+                detail: String(localized: "Repair your Steam install before installing Isotope.")
             )
         }
     }
@@ -492,11 +528,11 @@ struct StatusView: View {
             title: String(localized: "Block Steam client updates"),
             value: blocked
                 ? String(localized: "The Steam client will not update itself.")
-                : String(localized: "A Steam client update may break NotNotProton."),
+                : String(localized: "A Steam client update may break Isotope."),
             toggle: blockUpdates
         )
         .disabled(!status.isIdle)
-        .help("Steam client updates may break NotNotProton.")
+        .help("Steam client updates may break Isotope.")
     }
 
     private var blockUpdates: Binding<Bool> {
@@ -515,13 +551,6 @@ struct StatusView: View {
     @ViewBuilder
     private func crossOverSection(_ snapshot: StatusSnapshot) -> some View {
         let rows = status.crossOverRows
-        if rows.isEmpty {
-            StatusRow(
-                title: "CrossOver",
-                value: String(localized: "Not found. Supported: \(SupportedRunners.versionList)."),
-                tone: .bad
-            )
-        }
         let tools = SupportedRunners.tools(for: snapshot.installedRunners)
         ForEach(rows) { row in
             StatusRow(
@@ -559,24 +588,15 @@ struct StatusView: View {
 
     @ViewBuilder
     private func wineSection(_ snapshot: StatusSnapshot) -> some View {
-        let missing = WineBuilds.missing(from: snapshot.crossOver)
-        let newest = WineBuilds.newest(missing)
-        let older = missing.filter { build in !newest.contains(build) }
-        if !missing.isEmpty {
-            Section {
-                ForEach(newest) { build in wineRow(build) }
-                if !older.isEmpty {
-                    DisclosureGroup {
-                        ForEach(older) { build in wineRow(build) }
-                    } label: {
-                        Text("Older builds")
-                    }
-                }
-            } header: {
-                Text("Wine Builds")
-            } footer: {
-                Text("Downloads from Gcenx's and Barrel's releases, then unpacks into ~/Applications.")
+        let missing = WineBuilds.missing(from: snapshot.crossOver).filter { $0.buildID != DXMTVariant.buildID }
+        Section {
+            DisclosureGroup("Other Wine builds") {
+                ForEach(missing) { build in wineRow(build) }
+                Button("Add a local Wine build…") { Task { await status.addCrossOver() } }
+                    .disabled(!status.isIdle)
             }
+        } footer: {
+            Text("Wine downloads are unpacked into ~/Applications.")
         }
     }
 
@@ -598,34 +618,41 @@ struct StatusView: View {
 
     private var graphicsSection: some View {
         Section {
-            ForEach(GraphicsBackends.layers) { layer in
+            if let recommended = GraphicsBackends.layers.first(where: { $0.id == "dxmt" }) {
+                graphicsRow(recommended)
+            }
+            DisclosureGroup("Other graphics options") {
+                ForEach(GraphicsBackends.layers.filter { $0.id != "dxmt" }) { layer in
+                    graphicsRow(layer)
+                }
                 StatusRow(
-                    title: layer.title,
-                    value: layerValue(layer),
-                    tone: layerTone(layer),
-                    detail: layer.note,
-                    action: StatusAction(
-                        label: String(localized: "Download"),
-                        isEnabled: !layers.isBusy
-                    ) {
-                        Task { _ = await layers.install(layer) }
+                    title: "D3DMetal",
+                    value: String(localized: "Direct3D 11/12 through Metal."),
+                    detail: String(localized: "Apple's, so it comes from your own Game Porting Toolkit download."),
+                    action: StatusAction(label: String(localized: "Open Page")) {
+                        NSWorkspace.shared.open(
+                            URL(string: "https://developer.apple.com/games/game-porting-toolkit/")!)
                     }
                 )
             }
-            StatusRow(
-                title: "D3DMetal",
-                value: String(localized: "Direct3D 11/12 through Metal."),
-                detail: String(localized: "Apple's, so it comes from your own Game Porting Toolkit download."),
-                action: StatusAction(label: String(localized: "Open Page")) {
-                    NSWorkspace.shared.open(
-                        URL(string: "https://developer.apple.com/games/game-porting-toolkit/")!)
-                }
-            )
         } header: {
-            Text("Graphics Backends")
-        } footer: {
-            Text("Installed into ~/Library/Application Support/notproton/plugins, then chosen per game in Steam.")
+            Text("Graphics")
         }
+    }
+
+    private func graphicsRow(_ layer: GraphicsLayer) -> some View {
+        StatusRow(
+            title: layer.title,
+            value: layerValue(layer),
+            tone: layerTone(layer),
+            detail: layer.id == "dxmt" ? (layers.dxmtWarning ?? String(localized: "Recommended for Isotope with WineHQ Staging 11.18.")) : layer.note,
+            action: StatusAction(
+                label: String(localized: "Download"),
+                isEnabled: status.canInstall && !layers.isBusy
+            ) {
+                Task { _ = await layers.install(layer) }
+            }
+        )
     }
 
     private func layerValue(_ layer: GraphicsLayer) -> String {
@@ -644,6 +671,7 @@ struct StatusView: View {
 
     private func layerTone(_ layer: GraphicsLayer) -> StatusTone {
         if case .failed = layers.states[layer.id] { return .bad }
+        if layer.id == "dxmt", layers.dxmtWarning != nil { return .warning }
         if GraphicsBackends.installed().contains(layer.id) { return .ok }
         return .neutral
     }
@@ -788,7 +816,7 @@ struct StatusView: View {
         StatusAction(
             label: label,
             role: .destructive,
-            help: String(localized: "Delete NotNotProton's copy of this build."),
+            help: String(localized: "Delete Isotope's copy of this build."),
             isEnabled: status.canInstall
         ) {
             status.requestBuildRemoval(build)
@@ -814,11 +842,11 @@ struct StatusView: View {
     @ViewBuilder
     private func componentsSection(_ payload: PayloadState) -> some View {
         if let problem = payload.manifestProblem {
-            Section("NotNotProton Components") {
+            Section("Isotope Components") {
                 StatusRow(title: String(localized: "Components"), value: String(localized: "Component list unreadable."), tone: .bad, detail: problem)
             }
         } else if payload.isComplete {
-            Section("NotNotProton Components") {
+            Section("Isotope Components") {
                 StatusRow(
                     title: String(localized: "Components"), value: String(localized: "Ready."), tone: .ok,
                     trailing: status.bridgeCopyBytes > 0
@@ -826,11 +854,11 @@ struct StatusView: View {
                 )
             }
         } else if payload.isEmpty {
-            Section("NotNotProton Components") {
+            Section("Isotope Components") {
                 StatusRow(title: String(localized: "Components"), value: String(localized: "Not yet deployed."), tone: .neutral)
             }
         } else {
-            Section("NotNotProton Components") {
+            Section("Isotope Components") {
                 if !payload.missing.isEmpty {
                     let names = payload.missing.map(\.path).joined(separator: ", ")
                     StatusRow(

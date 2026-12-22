@@ -39,14 +39,15 @@
 // MSCXReady and MSCXFeat.
 #define NP_READY "\031"
 #define NP_FEATS "\032"
+#define NP_REFUSED "\033"
 
 #define NP_TOOL_NAME_MAX 128
 
 #define NP_UNREAD_DEFAULTS "{rosetta:null,fex:null}"
 
-enum { IN_FALLBACK_TOOL, IN_FEX_TOOLS, IN_DEFAULTS, IN_BUILDS, IN_COUNT };
+enum { IN_FALLBACK_TOOL, IN_FEX_TOOLS, IN_DEFAULTS, IN_BUILDS, IN_READY, IN_ROWS, IN_REFUSED, IN_COUNT };
 typedef struct { char *text[IN_COUNT]; } np_inputs_t;
-static const char *const g_unset[IN_COUNT] = { "", "[]", NP_UNREAD_DEFAULTS, "[]" };
+static const char *const g_unset[IN_COUNT] = { "", "[]", NP_UNREAD_DEFAULTS, "[]", "{}", "[]", "{e:[],en:0}" };
 static pthread_key_t g_inputs_key;
 static pthread_once_t g_inputs_once = PTHREAD_ONCE_INIT;
 
@@ -246,7 +247,7 @@ static int has_suffix(const char *s, const char *suf);
 // "Developer" section rows are declared in ~/Library/Application Support/notproton/plugins/*.conf,
 // one "key = value" per line, applied at launch by compat_run.sh.
 #define NP_FEAT_DIR      "Library/Application Support/notproton/plugins"
-#define NP_FEAT_MAX      32
+#define NP_FEAT_MAX      512
 #define NP_FEAT_REQ_MAX  4
 #define NP_FEAT_STR      192
 #define NP_FEAT_DESC     512
@@ -259,6 +260,9 @@ typedef struct {
     char on[32];
     char off[32];
     char depends[NP_FEAT_STR];
+    char backends[64];
+    char apps[128][11];
+    size_t napp;
     char req[NP_FEAT_REQ_MAX][NP_FEAT_STR];
     int  nreq;
 } np_feat_t;
@@ -303,13 +307,31 @@ static np_feat_t *feat_find(np_feat_t *list, int n, const char *key) {
     return NULL;
 }
 
+static int feat_backends(np_feat_t *f, char *value) {
+    static const char *const valid[] = {"auto", "d3dmetal", "dxmt", "dxvk", "wined3d"};
+    const char *spaces = " \t\r\n\v\f";
+    char *state = NULL;
+    unsigned seen = 0;
+    if (*f->backends) return 0;
+    for (char *word = strtok_r(value, spaces, &state); word; word = strtok_r(NULL, spaces, &state)) {
+        size_t i = 0, n = sizeof(valid) / sizeof(valid[0]);
+        while (i < n && strcmp(valid[i], word)) i++;
+        if (i == n || (seen & (1u << i))) return 0;
+        size_t used = strlen(f->backends), left = sizeof(f->backends) - used;
+        int written = snprintf(f->backends + used, left, "%s%s", used ? " " : "", word);
+        if (written < 0 || (size_t)written >= left) return 0;
+        seen |= 1u << i;
+    }
+    return seen != 0;
+}
+
 // Unknown fields are ignored so a plugin file written for a later version still loads.
-static void feat_read_file(const char *path, np_feat_t *list, int *count) {
+static const char *feat_read_file(const char *path, np_feat_t *list, int *count) {
     char line[2048];
     np_feat_t f;
-    int bad = 0;
+    int bad = 0, saw_name = 0;
     FILE *fp = fopen(path, "r");
-    if (!fp) return;
+    if (!fp) return "unreadable";
     memset(&f, 0, sizeof(f));
     while (fgets(line, sizeof(line), fp)) {
         char *eq, *v, *k = line;
@@ -317,7 +339,7 @@ static void feat_read_file(const char *path, np_feat_t *list, int *count) {
         if (len >= sizeof(line) - 1) {
             NP_WARN("plugins: %s has a line over %zu bytes, ignored", path, sizeof(line) - 2);
             fclose(fp);
-            return;
+            return "row-too-long";
         }
         line[len] = 0;
         while (feat_space(*k)) k++;
@@ -327,6 +349,41 @@ static void feat_read_file(const char *path, np_feat_t *list, int *count) {
         feat_trim(k);
         while (feat_space(*v)) v++;
         feat_trim(v);
+        if (strcmp(k, "processes") == 0) {
+            fclose(fp);
+            return "unsupported-processes";
+        }
+        if (strcmp(k, "apps") == 0) {
+            if (f.napp >= sizeof(f.apps) / sizeof(f.apps[0])) {
+                fclose(fp);
+                return "limit:apps";
+            }
+            if (!*v || *v == '0' || strlen(v) > 10 || strspn(v, "0123456789") != strlen(v) ||
+                strtoull(v, NULL, 10) > 4294967295ULL) {
+                fclose(fp);
+                return "bad-apps";
+            }
+            memcpy(f.apps[f.napp++], v, strlen(v) + 1);
+            continue;
+        }
+        if (strcmp(k, "name") == 0) {
+            int valid = !saw_name && *v && strlen(v) <= 64;
+            for (const unsigned char *p = (const unsigned char *)v; valid && *p; p++)
+                if (*p < 0x20 || *p == 0x7f) valid = 0;
+            if (!valid) {
+                NP_WARN("plugins: %s has invalid name, ignored", path);
+                fclose(fp);
+                return "bad-name";
+            }
+            saw_name = 1;
+            continue;
+        }
+        if (strcmp(k, "graphics_backends") == 0) {
+            if (feat_backends(&f, v)) continue;
+            NP_WARN("plugins: %s has invalid graphics_backends, ignored", path);
+            fclose(fp);
+            return "bad-graphics_backends";
+        }
         if (!*v) continue;
         if (strcmp(k, "key") == 0) feat_set(f.key, sizeof(f.key), v, &bad);
         else if (strcmp(k, "label") == 0) feat_set(f.label, sizeof(f.label), v, &bad);
@@ -341,38 +398,46 @@ static void feat_read_file(const char *path, np_feat_t *list, int *count) {
     fclose(fp);
     if (bad) {
         NP_WARN("plugins: %s has a value that's too long, ignored", path);
-        return;
+        return "value-too-long";
     }
     if (!*f.on) snprintf(f.on, sizeof(f.on), "1");
     if (!*f.section) snprintf(f.section, sizeof(f.section), "dev");
     if (!*f.key) {
         NP_WARN("plugins: %s has no key, ignored", path);
-        return;
+        return "missing-key";
     }
     if (!feat_key_ok(f.key)) {
         NP_WARN("plugins: %s has an invalid key %s, ignored", path, f.key);
-        return;
+        return "bad-key";
     }
     if (!*f.label) {
         NP_WARN("plugins: %s has no label, ignored", path);
-        return;
+        return "missing-label";
     }
     if (strcmp(f.section, "dev") != 0) {
         NP_WARN("plugins: %s is not in the dev section, ignored", path);
-        return;
+        return "bad-section";
     }
     if (feat_find(list, *count, f.key)) {
         NP_WARN("plugins: %s repeats key %s, ignored", path, f.key);
-        return;
+        return "duplicate-key";
     }
     if (*count >= NP_FEAT_MAX) {
         NP_WARN("plugins: %s is over the %d plugin limit, ignored", path, NP_FEAT_MAX);
-        return;
+        return "limit";
     }
     list[(*count)++] = f;
+    return NULL;
 }
 
-static int feat_load(const char *home, np_feat_t *list) {
+#define NP_REFUSED_SHOWN 8
+typedef struct {
+    int total;
+    char file[NP_REFUSED_SHOWN][256];
+    const char *reason[NP_REFUSED_SHOWN];
+} np_refused_t;
+
+static int feat_load(const char *home, np_feat_t *list, np_refused_t *why) {
     char dir[2048];
     struct dirent *de;
     DIR *d;
@@ -400,8 +465,16 @@ static int feat_load(const char *home, np_feat_t *list) {
             }
         for (int i = 0; i < nnames; i++) {
             char path[4096];
+            const char *reason = "path-too-long";
             if (snprintf(path, sizeof(path), "%s/%s", dir, names[i]) < (int)sizeof(path))
-                feat_read_file(path, list, &count);
+                reason = feat_read_file(path, list, &count);
+            if (reason) {
+                int slot = why->total++;
+                if (slot < NP_REFUSED_SHOWN) {
+                    snprintf(why->file[slot], sizeof(why->file[slot]), "%s", names[i]);
+                    why->reason[slot] = reason;
+                }
+            }
             free(names[i]);
         }
         free(names);
@@ -410,8 +483,6 @@ static int feat_load(const char *home, np_feat_t *list) {
     return count;
 }
 
-static _Thread_local char g_feat_ready[NP_FEAT_MAX * (NP_FEAT_STR + 8) + 4] = "{}";
-static _Thread_local char g_feat_rows[NP_FEAT_MAX * (2 * (3 * NP_FEAT_STR + NP_FEAT_DESC + 64) + 32) + 4] = "[]";
 static _Thread_local int  g_feat_ready_done;
 static _Thread_local int  g_feat_pinned;
 static void feat_build(void);
@@ -421,9 +492,9 @@ static const char *marker_text(char c) {
     if (c == NP_FEX_TOOLS[0]) return input_text(IN_FEX_TOOLS);
     if (c == NP_DEFAULTS[0]) return input_text(IN_DEFAULTS);
     if (c == NP_BUILDS[0]) return input_text(IN_BUILDS);
-    if (c == NP_READY[0] || c == NP_FEATS[0]) {
+    if (c == NP_READY[0] || c == NP_FEATS[0] || c == NP_REFUSED[0]) {
         if (!g_feat_ready_done) feat_build();
-        return c == NP_READY[0] ? g_feat_ready : g_feat_rows;
+        return input_text(c == NP_READY[0] ? IN_READY : c == NP_REFUSED[0] ? IN_REFUSED : IN_ROWS);
     }
     return NULL;
 }
@@ -529,15 +600,24 @@ static int out_jsstr(np_out_t *o, const char *v) {
 
 static void feat_build(void) {
     const char *home = getenv("HOME");
-    np_feat_t list[NP_FEAT_MAX];
-    np_out_t ready = { 0 }, rows = { 0 };
+    np_feat_t *list = NULL;
+    np_out_t ready = { 0 }, rows = { 0 }, refused = { 0 };
+    np_refused_t why = { 0 };
     int n = 0, wrote = 0;
 
     g_feat_ready_done = 1;
-    snprintf(g_feat_ready, sizeof(g_feat_ready), "{}");
-    snprintf(g_feat_rows, sizeof(g_feat_rows), "[]");
-    if (!home) return;
-    n = feat_load(home, list);
+    // Steam owns the calling thread. Keep the record array off its stack.
+    if (!home || !(list = calloc(NP_FEAT_MAX, sizeof(*list)))) goto done;
+    n = feat_load(home, list, &why);
+    if (!out_put(&refused, "{e:[", 4)) goto done;
+    for (int i = 0; i < why.total && i < NP_REFUSED_SHOWN; i++) {
+        if ((i && !out_put(&refused, ",", 1)) || !out_put(&refused, "{s:", 3) ||
+            !out_jsstr(&refused, why.file[i]) || !out_put(&refused, ",c:", 3) ||
+            !out_jsstr(&refused, why.reason[i]) || !out_put(&refused, "}", 1)) goto done;
+    }
+    char end[32];
+    int size = snprintf(end, sizeof(end), "],en:%d}", why.total);
+    if (size < 0 || size >= (int)sizeof(end) || !out_put(&refused, end, (size_t)size + 1)) goto done;
     if (!out_put(&ready, "{", 1) || !out_put(&rows, "[", 1)) goto done;
     for (int i = 0; i < n; i++) {
         int ok = list[i].nreq == 0;
@@ -554,24 +634,44 @@ static void feat_build(void) {
         if (!out_put(&rows, ",on:", 4) || !out_jsstr(&rows, list[i].on)) goto done;
         if (!out_put(&rows, ",off:", 5) || !out_jsstr(&rows, list[i].off)) goto done;
         if (!out_put(&rows, ",dep:", 5) || !out_jsstr(&rows, list[i].depends)) goto done;
+        if (list[i].napp) {
+            if (!out_put(&rows, ",ap:[", 5)) goto done;
+            for (size_t j = 0; j < list[i].napp; j++) {
+                if ((j && !out_put(&rows, ",", 1)) || !out_jsstr(&rows, list[i].apps[j])) goto done;
+            }
+            if (!out_put(&rows, "]", 1)) goto done;
+        }
+        if (*list[i].backends && (!out_put(&rows, ",gb:", 4) || !out_jsstr(&rows, list[i].backends))) goto done;
         if (!out_put(&rows, ",d:", 3) || !out_jsstr(&rows, list[i].desc)) goto done;
         if (!out_put(&rows, "}", 1)) goto done;
     }
-    if (!out_put(&ready, "}", 1) || !out_put(&rows, "]", 1)) goto done;
-    if (ready.len < sizeof(g_feat_ready) && rows.len < sizeof(g_feat_rows)) {
-        snprintf(g_feat_ready, sizeof(g_feat_ready), "%.*s", (int)ready.len, ready.buf);
-        snprintf(g_feat_rows, sizeof(g_feat_rows), "%.*s", (int)rows.len, rows.buf);
-    } else {
-        NP_WARN("plugins: too large to show, all ignored");
-    }
+    if (!out_put(&ready, "}", 2) || !out_put(&rows, "]", 2)) goto done;
+    free(list);
+    set_input(IN_READY, ready.buf);
+    set_input(IN_ROWS, rows.buf);
+    set_input(IN_REFUSED, refused.buf);
+    return;
 done:
+    free(list);
     free(ready.buf);
     free(rows.buf);
+    free(refused.buf);
+    set_input(IN_REFUSED, NULL);
+    set_input(IN_READY, NULL);
+    set_input(IN_ROWS, NULL);
 }
 
 void np_webpatch_set_features(const char *ready, const char *rows) {
-    snprintf(g_feat_ready, sizeof(g_feat_ready), "%s", ready ? ready : "{}");
-    snprintf(g_feat_rows, sizeof(g_feat_rows), "%s", rows ? rows : "[]");
+    char *ready_copy = strdup(ready ? ready : "{}");
+    char *rows_copy = strdup(rows ? rows : "[]");
+    if (!ready_copy || !rows_copy) {
+        free(ready_copy);
+        free(rows_copy);
+        ready_copy = rows_copy = NULL;
+    }
+    set_input(IN_READY, ready_copy);
+    set_input(IN_ROWS, rows_copy);
+    set_input(IN_REFUSED, NULL);
     g_feat_ready_done = 1;
     g_feat_pinned = 1;
 }
@@ -787,9 +887,11 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
 
 // FEX runs arm64 Wine, which has no D3DMetal and never runs under Rosetta.
 #define NP_CX_PANEL(RT, BARREL) \
-    "({fex,get:G,saved:readSaved,set:s,clearUnused,head,dflt,dev})=>{" \
+    "({fex,get:G,saved:readSaved,set:s,clearUnused,head,dflt,dev,app})=>{" \
     "const npZh=" NP_WEB_IS_ZH ",npIt=" NP_WEB_IS_IT ",npL=(en,zh,it)=>npZh?zh:npIt?it:en," \
-    "MSCXReady=" NP_READY ",MSCXFeat=" NP_FEATS "," \
+    "bv=G(\"CX_GRAPHICS_BACKEND\"),b=\"auto\"===bv||fex&&\"d3dmetal\"===bv?\"\":bv," \
+    "npBackend=G(\"NOTPROTON_DXVK\")==='1'?'dxvk':G(\"NOTPROTON_DXMT\")==='1'?'dxmt':b||'auto'," \
+    "MSCXReady=" NP_READY ",MSCXFeat=" NP_FEATS ".filter(f=>(!f.ap||f.ap.includes(String(app)))&&(!f.gb||f.gb.split(' ').includes(npBackend)))," \
     "on1=(k,n=0)=>{const p=MSCXFeat.find(x=>x.k===k);" \
     "return!!p&&n<32&&MSCXReady[k]!==0&&G(k)===p.on&&(!p.dep||on1(p.dep,n+1))}," \
     "P=f=>{const rd=MSCXReady[f.k]!==0;" \
@@ -804,7 +906,6 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "checked:\"1\"===G(k),onChange:v=>s([[k,w(k,v?\"1\":\"0\",\"0\")]])},k)," \
     "D=(k,l)=>(0," RT ".jsx)(" BARREL ".Yh,{className:\"MSCXRow\",label:l," \
     "checked:\"0\"!==G(k),onChange:v=>s([[k,w(k,v?\"1\":\"0\",\"1\")]])},k)," \
-    "bv=G(\"CX_GRAPHICS_BACKEND\"),b=\"auto\"===bv||fex&&\"d3dmetal\"===bv?\"\":bv," \
     "dm=!fex&&(\"\"===b||\"d3dmetal\"===b)," \
     "dx=\"\"===b||\"dxmt\"===b," \
     "sw=\"1\"===G(\"DXMT_METALFX_SPATIAL_SWAPCHAIN\")," \
@@ -874,7 +975,7 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "G=k=>\"DXMT_CONFIG\"===k?(own.some(fk)?g(k):DF[k]||\"\"):has(k)?g(k):DF[k]||\"\";" \
     "if(t.unAppID<2147483648&&(t.vecPlatforms||[]).indexOf(\"osx\")>=0" \
     "&&!t.strCompatToolName)return null;" \
-    "return MSCXPanel({fex,get:G,saved:g,set:L.s,clearUnused:1,dev:1,dflt:lost?null:k=>DF[k],head:" \
+    "return MSCXPanel({app:t.unAppID,fex,get:G,saved:g,set:L.s,clearUnused:1,dev:1,dflt:lost?null:k=>DF[k],head:" \
     "typeof MSCXPrefixRow==\"function\"&&(0," RT ".jsx)(\"div\",{className:\"MSCXRow\",ref:e=>e&&MSCXPrefixRow(e,t.unAppID)},\"npstate\")" \
     "})}"
 
@@ -884,6 +985,14 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "(()=>{let Q=Promise.resolve(),gen=0,warned=0,lost=0;" \
     "const ser=d=>Object.keys(d).map(k=>k+\"=\"+d[k]).join(\"\\n\"),I=()=>{" \
     "const use=globalThis.MSCXUseState,eff=globalThis.MSCXUseEffect,send=globalThis.MSCXSpecifyRoute;" \
+    "const refused=" NP_REFUSED ",reasons={'unsupported-processes':'Process targeting is not supported'," \
+    "'bad-apps':'Invalid Steam AppID','limit:apps':'More than 128 AppIDs','missing-key':'Missing plugin key','bad-key':'Invalid plugin key'," \
+    "'bad-name':'Invalid plugin name','bad-graphics_backends':'Invalid graphics_backends list'," \
+    "'missing-label':'Missing label','bad-section':'Unsupported section','duplicate-key':'Duplicate plugin key'," \
+    "'row-too-long':'A line exceeds 2,046 bytes','value-too-long':'A field value is too long'," \
+    "'path-too-long':'File path is too long',unreadable:'Cannot read file',limit:'Plugin limit reached'}," \
+    "lines=refused.e.map(x=>x.s+': '+(reasons[x.c]||x.c));" \
+    "if(refused.en>lines.length)lines.push('and '+(refused.en-lines.length)+' more');" \
     "const BL=" NP_CX_BUILDS ",only=BL.length&&BL.every(x=>x.runner===BL[0].runner)?BL[0].runner:\"\"," \
     "d0=BL.find(x=>x.id===globalThis.MSCXDefaultTool)||BL[0]," \
     "[r,sr]=use(d0&&\"fex\"===d0.runner?1:0),[id,si]=use(d0?d0.id:\"\"),[,bump]=use(0),[ok,sok]=use(\"\"),all=" NP_CX_DEFAULTS "," \
@@ -912,6 +1021,8 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "eff(()=>{const on=e=>pickTool(e.detail);globalThis.addEventListener?.(\"mscxdefaulttool\",on);" \
     "return()=>globalThis.removeEventListener?.(\"mscxdefaulttool\",on)},[]);if(lost)return null;" \
     "return MSCXPanel({fex,get:G,saved:G,set:s,head:(0," RT ".jsxs)(" BARREL ".XY,{label:\"Default Compatibility Settings\",children:[" \
+    "refused.en?(0," RT ".jsx)(" BARREL ".D0,{label:refused.en===1?'A plugin was not loaded':refused.en+' plugins were not loaded'," \
+    "description:lines.map((text,i)=>(0," RT ".jsx)('div',{children:text},i))},'refused'):null," \
     "BL.length?(0," RT ".jsx)(" BARREL ".Vb,{label:\"CrossOver version\"," \
     "bMatchWidth:!1,rgOptions:BL.map(x=>({data:x.id,label:x.label}))," \
     "selectedOption:b?b.id:\"\",onChange:v=>{const p=BL.find(x=>x.id===v.data);if(!p)return;" \
@@ -935,13 +1046,23 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "MSCXOpts=" NP_CX_CAPTURE(NP_CX_OPTIONS_BODY, NP_C4, NP_C5) ","
 
 // Valve is testing a new compatibility page UI, this logic relates to supporting that
-#define NP_CX_OPTIONS_STATEMENT \
+#define NP_CX_OPTIONS_STATEMENT_FOR(RT, BARREL, OPTS) \
     "var MSCXLaunch=" NP_CX_LAUNCH ";" \
     "var MSCXPick=" NP_CX_PICK ";" \
     "var MSCXToolQuery=" NP_CX_TOOL_QUERY ";" \
-    "var MSCXPanel=" NP_CX_CAPTURE(NP_CX_PANEL, NP_C3, NP_C4) ";" \
-    "var MSCXOpts=" NP_CX_CAPTURE(NP_CX_OPTIONS_BODY, NP_C3, NP_C4) ";" \
-    "var MSCXDefaultsPage=" NP_CX_CAPTURE(NP_CX_DEFAULTS_PAGE_BODY, NP_C3, NP_C4) ";"
+    "var MSCXPanel=" NP_CX_CAPTURE(NP_CX_PANEL, RT, BARREL) ";" \
+    "var MSCXOpts=" OPTS(RT, NP_CX_CAPTURE(NP_CX_OPTIONS_BODY, RT, BARREL)) ";" \
+    "var MSCXDefaultsPage=" NP_CX_CAPTURE(NP_CX_DEFAULTS_PAGE_BODY, RT, BARREL) ";"
+#define NP_CX_OPTS_AS_IS(RT, C) C
+#define NP_CX_OPTIONS_STATEMENT NP_CX_OPTIONS_STATEMENT_FOR(NP_C3, NP_C4, NP_CX_OPTS_AS_IS)
+
+#define NP_CX_UI "(globalThis.MSCXUI||{})"
+#define NP_CX_OPTS_WHEN_READY(RT, C) \
+    "(npO=>p=>" NP_CX_BARREL_READY(NP_CX_UI) "?npO(p):null)(" C ")"
+#define NP_CX_OPTIONS_STATEMENT_UI NP_CX_OPTIONS_STATEMENT_FOR(NP_C3, NP_CX_UI, NP_CX_OPTS_WHEN_READY)
+#define NP_UI_REG(K, N) \
+    "Object.defineProperty(globalThis.MSCXUI||(globalThis.MSCXUI={}),\"" K "\",{get:()=>" N \
+    ",configurable:!0,enumerable:!0})"
 
 // 1.0.x saved CrossOver settings without %command%, this migrates them.
 #define NP_LAUNCH_MIGRATION_RULE \
@@ -1104,6 +1225,76 @@ static const np_gate_t g_gates_selecttool[] = {
       NP_COMPAT_HINT, 1, 0 },
 };
 
+static const np_gate_t g_gates_selecttool_ui[] = {
+    { NP_C1 "()&&" NP_C2 ".push({title:" NP_C3 "(`#AppProperties_CompatibilityPage`)",
+      "true&&" NP_C2 ".push({title:" NP_C3 "(`#AppProperties_CompatibilityPage`)", 2, 0 },
+    { "Compatibility:{visible:" NP_C1 "&&" NP_C2 "(),title:",
+      "Compatibility:{visible:" NP_C1 "&&true,title:", 1, 0 },
+    { "function " NP_C1 "(" NP_C2 "){return(0," NP_C3 ".jsxs)(" NP_C4 ",{label:" NP_C5
+      "(`#Settings_SteamPlay_SteamPlay`),children:[(0," NP_C3 ".jsx)(" NP_C6 ",{details:" NP_C2 ".details}),"
+      "(0," NP_C3 ".jsx)(" NP_C7 ",{setting:`compat_show_all_tools`,label:" NP_C5
+      "(`#Settings_SteamPlay_ShowAll`),feature:7})]})}",
+      NP_CX_OPTIONS_STATEMENT_UI
+      "function " NP_C1 "(" NP_C2 "){return(0," NP_C3 ".jsxs)(" NP_C3 ".Fragment,{children:["
+      "(0," NP_C3 ".jsxs)(" NP_C4 ",{label:" NP_C5
+      "(`#Settings_SteamPlay_SteamPlay`),children:[(0," NP_C3 ".jsx)(" NP_C6 ",{details:" NP_C2 ".details}),"
+      "(0," NP_C3 ".jsx)(" NP_C7 ",{setting:`compat_show_all_tools`,label:" NP_C5
+      "(`#Settings_SteamPlay_ShowAll`),feature:7})]}),"
+      "(0," NP_C3 ".jsx)(MSCXOpts,{details:" NP_C2 ".details})]})}", 1, 0 },
+    { "function " NP_C1 "(" NP_C2 "){return(0," NP_C3 ".jsxs)(" NP_C4 ",{label:" NP_C5
+      "(`#Settings_SteamPlay_SteamPlay`),children:[(0," NP_C3 ".jsx)(" NP_C6 ",{}),"
+      "(0," NP_C3 ".jsx)(" NP_C7 ",{setting:`compat_show_all_tools`,label:" NP_C5
+      "(`#Settings_SteamPlay_ShowAll`),feature:7})]})}",
+      "function " NP_C1 "(" NP_C2 "){return(0," NP_C3 ".jsxs)(" NP_C3 ".Fragment,{children:["
+      "(0," NP_C3 ".jsxs)(" NP_C4 ",{label:" NP_C5
+      "(`#Settings_SteamPlay_SteamPlay`),children:[(0," NP_C3 ".jsx)(" NP_C6 ",{}),"
+      "(0," NP_C3 ".jsx)(" NP_C7 ",{setting:`compat_show_all_tools`,label:" NP_C5
+      "(`#Settings_SteamPlay_ShowAll`),feature:7})]}),"
+      "(0," NP_C3 ".jsx)(MSCXDefaultsPage,{})]})}", 1, NP_GATE_PAGE },
+    { "function " NP_C1 "(" NP_C2 "," NP_C3 "){return " NP_C3 "||=" NP_C4 "().GetDefaultTransport()," NP_C3
+      "==null?new Promise((" NP_C5 "," NP_C6 ")=>{console.error(`Transport Error: no transport is available for request`)," NP_C6 "(`Transport Error: no transport is available for request`)}):" NP_C3
+      ".SendMsg(`CompatManager.SpecifyCompatTool#1`," NP_C7 "(" NP_C8 "," NP_C2 ")," NP_C9
+      ",{ePrivilege:1,eClientExecutionSite:2})}" NP_C10 ".SendMsgSpecifyCompatTool=" NP_C1 ",",
+      "function " NP_C1 "(" NP_C2 "," NP_C3 "){return " NP_C3 "||=" NP_C4 "().GetDefaultTransport()," NP_C3
+      "==null?new Promise((" NP_C5 "," NP_C6 ")=>{console.error(`Transport Error: no transport is available for request`)," NP_C6 "(`Transport Error: no transport is available for request`)}):" NP_C3
+      ".SendMsg(`CompatManager.SpecifyCompatTool#1`," NP_C7 "(" NP_C8 "," NP_C2 ")," NP_C9
+      ",{ePrivilege:1,eClientExecutionSite:2})}"
+      "globalThis.MSCXSpecifyRoute=(npRt,npA,npX)=>{const npT=" NP_C4 "().GetDefaultTransport();"
+      "return!/^NotProton\\./.test(npRt)?Promise.reject(\"not a NotProton route\"):"
+      "npT==null?Promise.reject(\"Transport Error: no transport is available for request\"):"
+      "npT.SendMsg(npRt," NP_C7 "(" NP_C8 ",{appid:npA,tool_name:npX}),"
+      NP_C9 ",{ePrivilege:1,eClientExecutionSite:2})},"
+      NP_C10 ".SendMsgSpecifyCompatTool=" NP_C1 ",", 1, NP_GATE_PAGE },
+    { "var " NP_C1 "=new " NP_C2 ";function " NP_C3 "(" NP_C4 "){let " NP_C5 "=" NP_C6
+      ".useCallback(async()=>{let " NP_C7 "=await " NP_C8 ".GetCompatTools({appid:" NP_C4 "});",
+      "var " NP_C1 "=new " NP_C2 ";globalThis.MSCXUseState=" NP_C6 ".useState;"
+      "globalThis.MSCXUseEffect=" NP_C6 ".useEffect;function " NP_C3 "(" NP_C4 "){let " NP_C5 "=" NP_C6
+      ".useCallback(async()=>{let " NP_C7 "=await " NP_C8 ".GetCompatTools({appid:" NP_C4 "});", 1, NP_GATE_PAGE },
+    { "[" NP_C1 "," NP_C2 "]=" NP_C3 "(" NP_C4 ");if(" NP_C1 ".isLoading||!" NP_C1
+      ".data?.tools?.length)return null;",
+      "[" NP_C1 "," NP_C2 "]=(typeof MSCXToolQuery==\"function\"?MSCXToolQuery:r=>r)"
+      "(" NP_C3 "(" NP_C4 ")," NP_C4 ");if(" NP_C1
+      ".isLoading||!" NP_C1 ".data?.tools?.length)return null;", 1, 1 },
+    { NP_C7 "||=" NP_C8 "().GetDefaultTransport()," NP_C7 "==null?new Promise((" NP_C9 "," NP_C10
+      ")=>{console.error(`Transport Error: no transport is available for request`)," NP_C10 "(`Transport Error: no transport is available for request`)}):" NP_C7 ".SendMsg(`CompatManager.GetCompatTools#1`,"
+      NP_C1 "(" NP_C2 "," NP_C3 ")," NP_C4 ",{ePrivilege:1,eClientExecutionSite:2})}" NP_C5 ".GetCompatTools=" NP_C6 ";",
+      NP_C7 "||=" NP_C8 "().GetDefaultTransport()," NP_C7 "==null?new Promise((" NP_C9 "," NP_C10
+      ")=>{console.error(`Transport Error: no transport is available for request`)," NP_C10 "(`Transport Error: no transport is available for request`)}):" NP_C7 ".SendMsg(`CompatManager.GetCompatTools#1`,"
+      NP_C1 "(" NP_C2 "," NP_C3 ")," NP_C4 ",{ePrivilege:1,eClientExecutionSite:2})}"
+      "globalThis.MSCXRoute=(r,id)=>{const t=" NP_C8 "().GetDefaultTransport();"
+      "return!/^NotProton\\./.test(r)?Promise.reject(\"not a NotProton route\"):t?t.SendMsg(r," NP_C1 "(" NP_C2 ",{appid:id})," NP_C4 ",{ePrivilege:1,eClientExecutionSite:2})"
+      ".then(x=>x.BSuccess()?x.Body().toObject().default_tool_identifier||\"\":Promise.reject(\"result \"+x.GetEResult()))"
+      ":Promise.reject(\"no transport\")};" NP_CX_PREFIX_ROW NP_C5 ".GetCompatTools=" NP_C6 ";", 1, 1 },
+    { "get is_invalid_os_type(){return this.most_available_per_client_data.is_invalid_os_type}",
+      "get is_invalid_os_type(){return false}", 1, 0 },
+    { NP_C1 ".is_invalid_os_type&&(0," NP_C2 ".jsx)(" NP_C3 ",{})",
+      "!" NP_C1 ".local_per_client_data?.installed&&"
+      NP_C1 ".most_available_per_client_data?.is_invalid_os_type&&"
+      "(0," NP_C2 ".jsx)(" NP_C3 ",{})", 1, 0 },
+    { NP_C1 "(`#GameList_Entry_Invalid_OSType2`)",
+      NP_COMPAT_HINT, 1, 0 },
+};
+
 #define NP_PLATFORM_LISTS "window.__NOTPROTON_NATIVE_PLATFORM__"
 #define NP_MAC_64(APP) \
     "(" NP_PLATFORM_LISTS ".mac.has(" APP ".appid)&&!" APP ".most_available_per_client_data?.is_invalid_os_type)"
@@ -1125,6 +1316,33 @@ static const np_gate_t g_gates_selecttool[] = {
     NP_MAC_64(APP) ";"
 
 static const np_gate_t g_fixes[] = {
+    { "function " NP_C1 "(" NP_C2 "){let{label:" NP_C3 ",className:" NP_C4 ",children:" NP_C5 ",..." NP_C6
+      "}=" NP_C2 "," NP_C7 "=" NP_C8 ".useId();return(0," NP_C9 ".jsx)(" NP_C10 ",{className:" NP_C11
+      "(`DialogSettingsSection`,",
+      NP_UI_REG("XY", NP_C1) ";function  " NP_C1 "(" NP_C2 "){let{label:" NP_C3 ",className:" NP_C4
+      ",children:" NP_C5 ",..." NP_C6 "}=" NP_C2 "," NP_C7 "=" NP_C8 ".useId();return(0," NP_C9 ".jsx)("
+      NP_C10 ",{className:" NP_C11 "(`DialogSettingsSection`,", 1, 0 },
+    { "," NP_C1 "=" NP_C2 ".forwardRef(function(" NP_C3 "," NP_C4 "){return(0," NP_C5 ".jsx)(" NP_C6
+      ",{type:`button`,..." NP_C3 ",ref:" NP_C4 ",className:" NP_C7 "(" NP_C3
+      ".className,`DialogButton`,`_DialogLayout`,`Secondary`)})})",
+      ", " NP_C1 "=" NP_C2 ".forwardRef(function(" NP_C3 "," NP_C4 "){return(0," NP_C5 ".jsx)(" NP_C6
+      ",{type:`button`,..." NP_C3 ",ref:" NP_C4 ",className:" NP_C7 "(" NP_C3
+      ".className,`DialogButton`,`_DialogLayout`,`Secondary`)})}),MSCXuiButton=" NP_UI_REG("$n", NP_C1), 1, 0 },
+    { "function " NP_C1 "(" NP_C2 "){let " NP_C3 "=" NP_C4 "(`DropDownField`," NP_C5 ");return(0," NP_C6
+      ".jsx)(" NP_C3 ",{..." NP_C2 "})}",
+      NP_UI_REG("m", NP_C1) ";function  " NP_C1 "(" NP_C2 "){let " NP_C3 "=" NP_C4 "(`DropDownField`," NP_C5
+      ");return(0," NP_C6 ".jsx)(" NP_C3 ",{..." NP_C2 "})}", 1, 0 },
+    { "function " NP_C1 "(" NP_C2 "){let{label:" NP_C3 ",icon:" NP_C4 ",tooltip:" NP_C5 ",explainer:" NP_C6
+      ",explainerTitle:" NP_C7 ",disabled:" NP_C8 ",strClassName:" NP_C9 ",dropDownControlRef:",
+      NP_UI_REG("Vb", NP_C1) ";function  " NP_C1 "(" NP_C2 "){let{label:" NP_C3 ",icon:" NP_C4 ",tooltip:" NP_C5
+      ",explainer:" NP_C6 ",explainerTitle:" NP_C7 ",disabled:" NP_C8 ",strClassName:" NP_C9
+      ",dropDownControlRef:", 1, 0 },
+    { "function " NP_C1 "(" NP_C2 "," NP_C3 "){let{accessibilityId:" NP_C4 ",label:" NP_C5 ",description:" NP_C6
+      ",icon:" NP_C7 ",children:" NP_C8 ",childrenLayout:",
+      NP_UI_REG("D0", NP_C1) ";function  " NP_C1 "(" NP_C2 "," NP_C3 "){let{accessibilityId:" NP_C4
+      ",label:" NP_C5 ",description:" NP_C6 ",icon:" NP_C7 ",children:" NP_C8 ",childrenLayout:", 1, 0 },
+    { "var " NP_C1 "=class extends " NP_C2 "{render(){let " NP_C3 "=`DialogCheckbox`+",
+      NP_UI_REG("Yh", NP_C1) ";var  " NP_C1 "=class extends " NP_C2 "{render(){let " NP_C3 "=`DialogCheckbox`+", 1, 0 },
     { "(\"#AddNonSteam_Filter_Exe_MacOS\"),rFilePatterns:[\"*.app\"]",
       "(\"#AddNonSteam_Filter_Exe_MacOS\"),rFilePatterns:[\"*.app\",\"*.exe\"]", 1, 0 },
     { "{strFileTypeName:\"Image Files (*.tga,*.png)\",rFilePatterns:[\"*.tga\",\"*.png\"]}",
@@ -1243,12 +1461,15 @@ typedef struct {
 static const np_ui_shape_t g_shapes[] = {
     { NP_SHAPE_FORCETOOL,  "#AppProperties_CompatilibityForceTool",
       g_gates_forcetool,  sizeof(g_gates_forcetool) / sizeof(g_gates_forcetool[0]) },
-    { NP_SHAPE_SELECTTOOL, "#AppProperties_Compat_SelectTool",
+    { NP_SHAPE_SELECTTOOL, "\"#AppProperties_Compat_SelectTool\"",
       g_gates_selecttool, sizeof(g_gates_selecttool) / sizeof(g_gates_selecttool[0]) },
+    { NP_SHAPE_SELECTTOOL, "`#AppProperties_Compat_SelectTool`",
+      g_gates_selecttool_ui, sizeof(g_gates_selecttool_ui) / sizeof(g_gates_selecttool_ui[0]) },
 };
 #define NP_SHAPE_COUNT (sizeof(g_shapes) / sizeof(g_shapes[0]))
 _Static_assert(sizeof(g_gates_forcetool) / sizeof(np_gate_t) <= NP_GATE_MAX, "gate table too long");
 _Static_assert(sizeof(g_gates_selecttool) / sizeof(np_gate_t) <= NP_GATE_MAX, "gate table too long");
+_Static_assert(sizeof(g_gates_selecttool_ui) / sizeof(np_gate_t) <= NP_GATE_MAX, "gate table too long");
 
 static int has_suffix(const char *s, const char *suf) {
     size_t ls = strlen(s), lf = strlen(suf);
@@ -1326,7 +1547,8 @@ static const char *settle_page(const np_ui_shape_t *shape, const char *s, size_t
         }
     const char *why = !page_in ? NULL
                     : page_missing ? "one of its gates did not match"
-                    : !find_barrel(s, len, NULL) ? "Steam's component barrel lacks a name it takes"
+                    : shape->gates != g_gates_selecttool_ui && !find_barrel(s, len, NULL)
+                    ? "Steam's component barrel lacks a name it takes"
                     : NULL;
     for (size_t g = 0; why && g < shape->count; g++)
         if (shape->gates[g].optional == NP_GATE_PAGE && gate_on[g]) {

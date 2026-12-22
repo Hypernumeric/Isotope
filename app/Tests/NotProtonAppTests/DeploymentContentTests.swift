@@ -5,6 +5,97 @@ import Testing
 
 @Suite("Installed content")
 struct DeploymentContentTests {
+    @Test func guidedProtectsExistingIntegration() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let bridge = root.appending(path: "bridge")
+        try fm.createDirectory(at: bridge, withIntermediateDirectories: true)
+        let file = ValveFile(bridgePath: "nested/client", package: "fixture", innerPath: "client", sha256: "wrong")
+        try GuidedSetup.checkExisting(root, files: [file])
+        for path in ["tools", "dylib.version", "bridge/nested/client"] {
+            let item = root.appending(path: path)
+            try fm.createDirectory(at: item.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([42]).write(to: item)
+            #expect(throws: StepFailure.self) { try GuidedSetup.checkExisting(root, files: [file]) }
+            #expect(try Data(contentsOf: item) == Data([42]))
+            try fm.removeItem(at: item)
+        }
+        try fm.createSymbolicLink(at: bridge.appending(path: "linked"), withDestinationURL: root)
+        let link = ValveFile(bridgePath: "linked/client", package: "fixture", innerPath: "client", sha256: "wrong")
+        #expect(throws: StepFailure.self) { try GuidedSetup.checkExisting(root, files: [link]) }
+    }
+
+    @MainActor @Test func guidedFirstInstall() throws {
+        let target = URL(filePath: "/fixture/Steam.app")
+        let other = URL(filePath: "/other/Steam.app")
+        let pinned = try #require(SupportedRunners.build(id: "winehq-staging-11.18"))
+        let wrong = try #require(SupportedRunners.build(id: "winehq-11.18"))
+        func source(_ build: RunnerBuild) -> CrossOverInstall {
+            CrossOverInstall(bundle: URL(filePath: "/fixture/" + build.id), releaseVersion: nil, support: .supported(build))
+        }
+        let payload = PayloadState(expected: 0, present: 0, missing: [], overlayShimPresent: false,
+            iconmakerPresent: false, appinfoPresent: false, ownlaunchPresent: false, pluginHostPresent: false,
+            signatureDatabase: nil, legacyCompatPresent: 0, legacyCompatExpected: 0, manifestProblem: nil)
+        var state = StatusSnapshot(steam: .notInstalled, steamRunning: false, updateBlocked: false,
+                                   crossOver: [source(wrong)], runner: .none, payload: payload)
+        let fresh = try #require(GuidedSetup.plan(state, app: target))
+        #expect(fresh.wine == nil)
+        state.crossOver.append(source(pinned))
+        let reuse = try #require(GuidedSetup.plan(state, app: target))
+        #expect(reuse.wine == source(pinned).bundle)
+        #expect(!reuse.matches(state, app: other))
+        #expect(!fresh.matches(state, app: target))
+        #expect(reuse.matches(state, app: target))
+        state.steamRunning = true
+        #expect(!reuse.matches(state, app: target))
+        state.steamRunning = false
+        state.installContent = .newerInstalled
+        #expect(!reuse.matches(state, app: target))
+        state.installContent = .unchecked
+        state.steam = .foreign(insert: "foreign")
+        #expect(!reuse.matches(state, app: target))
+        state.steam = .notInstalled
+        state.damagedRunners = [pinned.id]
+        #expect(!reuse.matches(state, app: target))
+    }
+
+    @Test func guidedPreflight() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let bridge = root.appending(path: "bridge")
+        try FileManager.default.createDirectory(at: bridge, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let driver = bridge.appending(path: "winemac-dxmt-11.18.so")
+        for _ in 0..<2 {
+            let failure = #expect(throws: StepFailure.self) { try GuidedSetup.checkDriver(payload: root) }
+            #expect(failure?.detail.contains("DXMT driver") == true)
+            try Data("wrong".utf8).write(to: driver)
+        }
+        if let path = ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"] {
+            let payload = URL(filePath: path)
+            try GuidedSetup.checkDriver(payload: payload)
+            try FileManager.default.removeItem(at: driver)
+            try FileManager.default.createSymbolicLink(at: driver, withDestinationURL: payload.appending(path: "bridge/winemac-dxmt-11.18.so"))
+            #expect(throws: StepFailure.self) { try GuidedSetup.checkDriver(payload: root) }
+        }
+    }
+
+    @Test func guidedExistingFiles() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        let plugins = root.appending(path: "plugins")
+        try fm.createDirectory(at: plugins, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        try GuidedSetup.checkFolders(root)
+        let config = plugins.appending(path: "dxmt.conf")
+        try Data("custom".utf8).write(to: config)
+        #expect(throws: StepFailure.self) { try GuidedSetup.checkFolders(root) }
+        #expect(try String(contentsOf: config, encoding: .utf8) == "custom")
+        try fm.createSymbolicLink(at: root.appending(path: "variants"), withDestinationURL: plugins)
+        try fm.removeItem(at: config)
+        #expect(throws: StepFailure.self) { try GuidedSetup.checkFolders(root) }
+    }
+
     private let build = DeploymentContent.Build(version: "1.0.1", builtAt: 200)
 
     private func files(in root: URL) throws -> [DeploymentContent.File] {
@@ -143,7 +234,7 @@ struct DeploymentContentTests {
     func unavailableInstallAction() {
         let status = SystemStatus()
         let payload = PayloadState(expected: 0, present: 0, missing: [], overlayShimPresent: true,
-                                   iconmakerPresent: true, appinfoPresent: true, signatureDatabase: "fixture",
+                                   iconmakerPresent: true, appinfoPresent: true, ownlaunchPresent: true, pluginHostPresent: true, signatureDatabase: "fixture",
                                    legacyCompatPresent: 0, legacyCompatExpected: 0, manifestProblem: nil)
         status.snapshot = StatusSnapshot(steam: .notInstalled, steamRunning: false, updateBlocked: false,
                                          crossOver: [], runner: .none, payload: payload,
@@ -160,7 +251,7 @@ struct DeploymentContentTests {
     func newerInstallBlocksRemoval() {
         let status = SystemStatus()
         let payload = PayloadState(expected: 0, present: 0, missing: [], overlayShimPresent: true,
-                                   iconmakerPresent: true, appinfoPresent: true, signatureDatabase: "fixture",
+                                   iconmakerPresent: true, appinfoPresent: true, ownlaunchPresent: true, pluginHostPresent: true, signatureDatabase: "fixture",
                                    legacyCompatPresent: 0, legacyCompatExpected: 0, manifestProblem: nil)
         status.snapshot = StatusSnapshot(steam: .notInstalled, steamRunning: false, updateBlocked: false,
                                          crossOver: [], runner: .none, payload: payload,

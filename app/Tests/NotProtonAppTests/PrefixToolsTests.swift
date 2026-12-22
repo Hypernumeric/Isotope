@@ -1723,4 +1723,67 @@ struct PrefixLastBuildTests {
             to: prefix.root.appending(path: PrefixTools.buildRecordName), atomically: true, encoding: .utf8)
         #expect(PrefixTools.tool(for: prefix, among: tools, runners: runners)?.build == Self.release)
     }
+
+    // MARK: - Stale executable-record repair (upstream 1.3.1 port)
+
+    private func tempExecutable() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: "rec-exe-\(UUID().uuidString)")
+        try "#!/bin/sh\n".write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path(percentEncoded: false))
+        return url
+    }
+
+    private func tempSupport() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: "rec-support-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @Test("An uninstalled app leaves the executable record absent")
+    func recordStaysAbsentWhenUninstalled() throws {
+        let support = try tempSupport()
+        defer { try? FileManager.default.removeItem(at: support) }
+        RebuildPrefixCommand.refreshExecutableRecord(URL(filePath: "/Applications/Nope.app/Contents/MacOS/Nope"), in: support)
+        #expect(!FileManager.default.fileExists(
+            atPath: support.appending(path: "app-executable").path(percentEncoded: false)))
+    }
+
+    @Test("An installed app with a missing record creates it")
+    func recordCreatedWhenInstalledAndMissing() throws {
+        let support = try tempSupport()
+        defer { try? FileManager.default.removeItem(at: support) }
+        try "3".write(to: support.appending(path: "dylib.version"), atomically: true, encoding: .utf8)
+        let exe = try tempExecutable()
+        defer { try? FileManager.default.removeItem(at: exe) }
+        RebuildPrefixCommand.refreshExecutableRecord(exe, in: support)
+        #expect(try String(contentsOf: support.appending(path: "app-executable"), encoding: .utf8)
+                == exe.path(percentEncoded: false))
+    }
+
+    @Test("An existing valid executable record is preserved")
+    func validRecordPreserved() throws {
+        let support = try tempSupport()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let exe = try tempExecutable()
+        defer { try? FileManager.default.removeItem(at: exe) }
+        try exe.path(percentEncoded: false).write(
+            to: support.appending(path: "app-executable"), atomically: true, encoding: .utf8)
+        RebuildPrefixCommand.refreshExecutableRecord(URL(filePath: "/other/app"), in: support)
+        #expect(try String(contentsOf: support.appending(path: "app-executable"), encoding: .utf8)
+                == exe.path(percentEncoded: false))
+    }
+
+    @Test("A moved or missing executable repairs the record")
+    func staleRecordRepaired() throws {
+        let support = try tempSupport()
+        defer { try? FileManager.default.removeItem(at: support) }
+        try "/gone/app".write(to: support.appending(path: "app-executable"), atomically: true, encoding: .utf8)
+        let exe = try tempExecutable()
+        defer { try? FileManager.default.removeItem(at: exe) }
+        RebuildPrefixCommand.refreshExecutableRecord(exe, in: support)
+        #expect(try String(contentsOf: support.appending(path: "app-executable"), encoding: .utf8)
+                == exe.path(percentEncoded: false))
+    }
 }

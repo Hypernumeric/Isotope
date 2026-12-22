@@ -99,6 +99,8 @@ struct PayloadStateTests {
     private func state(
         missing: [PayloadEntry] = [],
         overlay: Bool = true,
+        ownlaunch: Bool = true,
+        pluginHost: Bool = true,
         signatures: String? = "1788400362.json",
         problem: String? = nil
     ) -> PayloadState {
@@ -109,11 +111,26 @@ struct PayloadStateTests {
             overlayShimPresent: overlay,
             iconmakerPresent: true,
             appinfoPresent: true,
+            ownlaunchPresent: ownlaunch,
+            pluginHostPresent: pluginHost,
             signatureDatabase: signatures,
             legacyCompatPresent: 6,
             legacyCompatExpected: 6,
             manifestProblem: problem
         )
+    }
+
+    @Test("A lone ownlaunch is a partial installation, not an empty one")
+    func loneHelperIsNotEmpty() {
+        var payload = state(overlay: false, ownlaunch: false, pluginHost: false, signatures: nil)
+        payload.present = 0
+        payload.iconmakerPresent = false
+        payload.appinfoPresent = false
+        payload.legacyCompatPresent = 0
+        #expect(payload.isEmpty)
+        payload.ownlaunchPresent = true
+        #expect(!payload.isEmpty)
+        #expect(!payload.isComplete)
     }
 
     @Test("Everything staged is complete")
@@ -127,6 +144,10 @@ struct PayloadStateTests {
 
         #expect(!state(missing: [entry]).isComplete)
         #expect(!state(overlay: false).isComplete)
+        #expect(!state(ownlaunch: false).isComplete)
+        #expect(state(ownlaunch: false).missingSteamFiles.contains("ownlaunch"))
+        #expect(!state(pluginHost: false).isComplete)
+        #expect(state(pluginHost: false).missingSteamFiles.contains("plugin-host.dylib"))
         #expect(!state(signatures: nil).isComplete)
         #expect(!state(problem: "the manifest will not parse").isComplete)
     }
@@ -140,6 +161,8 @@ struct PayloadStateTests {
             overlayShimPresent: true,
             iconmakerPresent: true,
             appinfoPresent: true,
+            ownlaunchPresent: true,
+            pluginHostPresent: true,
             signatureDatabase: "1788400362.json",
             legacyCompatPresent: 6,
             legacyCompatExpected: 6,

@@ -1,10 +1,18 @@
 # Isotope
 
-Isotope is a macOS project for playing Windows games through Steam with free WineHQ builds. **CrossOver is not required.** Our goal is to keep the app lightweight and bring in compatible changes from NotProton’s `main` branch regularly without losing WineHQ support.
+Isotope helps you play Windows games on a Mac using Steam and free WineHQ builds. **CrossOver is not required.** Set up Isotope once, then keep using Steam to install games, change compatibility settings and press **Play**.
 
 Isotope builds on [NotNotProton](https://github.com/NotNotProtonDev/NotNotProton) by [NotNotProtonDev](https://github.com/NotNotProtonDev), who added support for free Wine builds. The original Steam integration, macOS app, dylib and bridge come from [NotProton](https://github.com/NotProtonNot/NotProton) by [NotProtonNot](https://github.com/NotProtonNot).
 
-**Development status:** [The source baseline](BASELINE.md) preserves our tested launcher changes, including bounded logs and game-specific runtime selection. It is not yet a standalone Isotope release. The existing app and runtime paths still use inherited names.
+**In development, not a public release.** See the [source baseline](BASELINE.md) for the inherited components and paths.
+
+## Trying a game without a profile
+
+In Steam, open **Properties → Compatibility**, choose **Isotope**, leave **Launch Options** blank and press **Play**. A game does not need an entry in a compatibility list. Profiles are optional exceptions for things like a different renderer or a specific audio fix.
+
+The current Isotope tool uses a verified shared DXMT runtime for Direct3D 10/11 on WineHQ Staging 11.18 under Rosetta. It checks for the runtime at launch, respects explicit renderer choices and keeps the stock Wine runner if verification fails. It does not copy an optional graphics plugin or NVIDIA helper DLLs into every new game. An activated profile with optimizations removed keeps the stock path; deleting the row returns the game to automatic selection.
+
+This is a starting point, not a guarantee that a game will run. Older DirectX, DirectX 12, 32-bit games and third-party launchers need separate testing. A successful launch check is not a gameplay result.
 
 ## Planned: fixes for the games you play
 
@@ -19,13 +27,9 @@ See the [development issues](https://github.com/Hypernumeric/Isotope/issues). Co
 
 **NTFS file systems/drivers are not currently supported.**
 
-**This fork runs on free software.** No CrossOver license is involved: the Status pane offers every build this fork pins and unpacks the one you pick into `~/Applications`, where NotNotProton treats it like a CrossOver copy. That is [Gcenx](https://github.com/Gcenx/macOS_Wine_builds/releases)'s WineHQ 11.16, 11.17 and 11.18 in both devel and staging, WineHQ Staging 11.9, and CrossOver 26.3 compiled from CodeWeavers' open source tree by the [Barrel](https://github.com/MrTuNNe/Barrel) project; the older pins, 11.15 and its staging pair among them, sit under *Older builds*. Each is hash pinned on its loader and on both arches of its ntdll, and they appear in Steam's per-game Compatibility list as `WineHQ 11.18`, `WineHQ Staging 11.18`, `CrossOver 26.3 (FOSS)` and so on, so the same game can be given a different Wine, the way Proton builds are chosen per game.
+**Wine and graphics.** The recommended setup uses a free [WineHQ build](https://github.com/Gcenx/macOS_Wine_builds/releases) under Rosetta. Some internal tools, directories and logs retain upstream names such as `CrossOver` and `notproton`. A DXVK profile needs an installed DXVK plugin. Apple’s D3DMetal is not included.
 
-These builds are x86_64, so they run under Rosetta; the FEX tools remain CrossOver only. The bridge is compiled against WineHQ 11.15, so 11.15 and 11.15 staging share its ABI; the other builds are on either side of that one and should be treated as experimental until they have been played on.
-
-**Graphics backends are not bundled.** A Wine build carries no Direct3D translation layer of its own, so DX9-11 falls back to Wine's own wined3d through OpenGL and DX12 goes through vkd3d and MoltenVK. A game's properties page in Steam lists the DX layers found in `~/Library/Application Support/notproton/plugins/` under Developer, where they are switched per prefix. The Status pane fetches DXVK and DXMT into that folder; D3DMetal is Apple's, so it comes from your own Game Porting Toolkit download.
-
-If a game has a native macOS version as well as a Windows one, Steam will download the macOS version. To override this behavior, right click on the game, select Properties, select Compatibility. Enable 'Force the use of a specific Steam Play compatibility tool'. Select whichever compatibility tool you want to use, a CrossOver build or one of the WineHQ builds. That will make Steam download the Windows version. Unchecking the 'Force the use...' box or selecting 'No Compatibility Tool' in the drop down list will revert to the macOS version of the game, with the specifics there varying based on your Steam version.
+**Games with a Mac version.** Steam normally installs the native version. To try the Windows version, enable **Force the use of a specific Steam Play compatibility tool** in the game’s Compatibility settings and choose **Isotope**. Switching versions can trigger a download.
 
 **Valve Anti-Cheat is not supported.** Proton itself does not support VAC in Valve titles; Valve ships native Linux ports instead. VAC titles will launch in Insecure Mode and will not allow matchmaking. 
 

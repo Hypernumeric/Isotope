@@ -33,6 +33,21 @@ enum BridgePayload {
         ]),
     ]
 
+    private static let driver = "winemac-dxmt-11.18.so"
+
+    private static func fileType(_ url: URL) -> FileAttributeType? {
+        try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+    }
+
+    private static func verifiedDriver(_ source: URL) throws -> Data {
+        guard fileType(source.deletingLastPathComponent()) == .typeDirectory,
+              fileType(source) == .typeRegular,
+              let data = try? Data(contentsOf: source), Digest.sha256(of: data) == DXMTVariant.v080.driver else {
+            throw StepFailure(step: step, detail: String(localized: "Invalid local driver: \(driver)."))
+        }
+        return data
+    }
+
     struct Located: Sendable {
         let sources: [(source: URL, bridgePaths: [String])]
     }
@@ -45,7 +60,7 @@ enum BridgePayload {
             guard let payloadRoot = try? InstallPayload.root() else {
                 throw StepFailure(
                     step: step,
-                    detail: String(localized: "NotNotProton carries no components.")
+                    detail: String(localized: "Isotope carries no components.")
                 )
             }
             base = payloadRoot.appending(path: "bridge")
@@ -71,6 +86,12 @@ enum BridgePayload {
             )
         }
 
+        // Keep the optional driver outside the required manifest. Check it before any writes.
+        let optional = base.appending(path: driver)
+        if fileType(optional) != nil {
+            _ = try verifiedDriver(optional)
+            sources.insert((source: optional, bridgePaths: [driver]), at: 0)
+        }
         return Located(sources: sources)
     }
 
@@ -87,6 +108,21 @@ enum BridgePayload {
         var unchanged: [String] = []
 
         for entry in located.sources {
+            if entry.bridgePaths == [driver] {
+                let destination = bridge.appending(path: driver)
+                let data = try verifiedDriver(entry.source)
+                guard fileType(bridge) != .typeSymbolicLink,
+                      fileType(destination) ?? .typeRegular == .typeRegular else {
+                    throw StepFailure(step: step, detail: String(localized: "Invalid destination for \(driver)."))
+                }
+                if Digest.sha256IfPresent(destination) == DXMTVariant.v080.driver {
+                    unchanged.append(driver)
+                } else {
+                    try WriteRefused.catching(destination) { try atomicReplace(destination, with: data, step: step) }
+                    staged.append(driver)
+                }
+                continue
+            }
             let sourceHash = try Digest.sha256(of: entry.source)
             for bridgePath in entry.bridgePaths {
                 let destination = bridge.appending(path: bridgePath)

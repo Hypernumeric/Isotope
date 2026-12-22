@@ -6,6 +6,8 @@
 #include "../util/ptr.h"
 
 #include <dirent.h>
+#include <mach/mach.h>
+#include <errno.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -20,6 +22,7 @@
 // the tool's name contains "proton" so without a match every AutoCloud rule silently
 // skips the app.
 #define TOOL_DIR_NAME "notproton"
+#define ISOTOPE_TOOL "isotope-proton"
 #define TOOL_RUN      "/run"
 
 #define COMPAT_MANAGER_ENABLED_OFF  0x7B0
@@ -61,23 +64,35 @@ static const char TOOL_DECLARATION_FMT[] =
 #include "compat_run.h"  // RUN_SCRIPT, generated from compat_run.sh
 
 static int write_file(const char *path, const char *content, int executable) {
-    FILE *f = fopen(path, "w");
-    if (!f) return -1;
-    fputs(content, f);
-    int err = fclose(f);
-    if (executable)
-        chmod(path, 0755);
-    return err ? -1 : 0;
+    // Publish a complete file. Never truncate through a pre-existing link.
+    char temp[800];
+    if (snprintf(temp, sizeof(temp), "%s.XXXXXX", path) >= (int)sizeof(temp)) return -1;
+    int fd = mkstemp(temp);
+    if (fd < 0) return -1;
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        unlink(temp);
+        return -1;
+    }
+    int ok = fputs(content, f) >= 0 && fchmod(fd, executable ? 0755 : 0644) == 0;
+    if (fclose(f) != 0) ok = 0;
+    if (ok && rename(temp, path) == 0) return 0;
+    unlink(temp);
+    return -1;
 }
 
 static int ensure_dir(const char *path) {
     struct stat st;
-    if (stat(path, &st) == 0)
+    if (lstat(path, &st) == 0)
         return S_ISDIR(st.st_mode) ? 0 : -1;
     return mkdir(path, 0755);
 }
 
 static int32_t g_tool_shift;
+static int32_t g_head_shift;
+static int g_head_verified;
+#define COMPAT_TOOL_EXTRA 64
 
 // LDR Wt,[X0,#imm]. Writes the byte offset and destination register.
 static int ldr32_from_x0(uint32_t w, uint32_t *off, uint32_t *rt) {
@@ -153,6 +168,7 @@ static int probe_oslist_offsets(uintptr_t oslist_gate, uint32_t base,
 }
 
 int np_compat_probe_tool_layout(uintptr_t appid_gate, uintptr_t oslist_gate) {
+    g_head_verified = 0;
     if (!appid_gate) return 0;
 
     uint32_t appid_off, rt;
@@ -183,6 +199,10 @@ int np_compat_probe_tool_layout(uintptr_t appid_gate, uintptr_t oslist_gate) {
 
     int32_t by_appid   = (int32_t)appid_off   - COMPAT_TOOL_APPID_OFF;
     int32_t by_install = (int32_t)install_off - COMPAT_TOOL_INSTALL_OFF;
+    if (by_appid < 0 || by_appid > COMPAT_TOOL_EXTRA || by_appid % 8) {
+        NP_ERR("np_compat_probe_tool_layout: unsupported tool shift %+d", by_appid);
+        return 0;
+    }
     if (by_appid != by_install) {
         NP_ERR("np_compat_probe_tool_layout: appid moved %+d but install moved %+d; "
                "the tool layout no longer shifts as one block",
@@ -310,8 +330,68 @@ void *np_compat_user(const void *compat_mgr) {
 }
 
 uint32_t np_compat_tool_off(uint32_t reference_off) {
-    if (reference_off < COMPAT_TOOL_INSTALL_OFF) return reference_off;
+    if (reference_off < COMPAT_TOOL_HEAD_OFF) return reference_off;
+    if (reference_off < COMPAT_TOOL_INSTALL_OFF)
+        return (uint32_t)((int32_t)reference_off + g_head_shift);
     return (uint32_t)((int32_t)reference_off + g_tool_shift);
+}
+
+// LDR Xt,[Xn,#imm] or LDR Xt,[Xn,#imm]!. Writes the base register and the offset.
+static int ldr64_any(uint32_t w, uint32_t *base, int32_t *off) {
+    if ((w & 0xFFC00000u) == 0xF9400000u) {
+        *base = (w >> 5) & 0x1Fu;
+        *off = (int32_t)(((w >> 10) & 0xFFFu) * 8u);
+        return 1;
+    }
+    if ((w & 0xFFE00C00u) == 0xF8400C00u) {
+        int32_t imm = (int32_t)((w >> 12) & 0x1FFu);
+        *base = (w >> 5) & 0x1Fu;
+        *off = imm & 0x100 ? imm - 0x200 : imm;
+        return 1;
+    }
+    return 0;
+}
+
+int np_compat_probe_head_shift(uintptr_t yld_register_tool) {
+    g_head_verified = 0;
+    if (!yld_register_tool) return 0;
+
+    const uint32_t *code = (const uint32_t *)yld_register_tool;
+    uint32_t holds = 1u << 1;
+    for (int i = 0; i < 64; i++) {
+        uint32_t w = code[i], base;
+        int32_t off;
+        if ((w & 0xFFE0FFE0u) == 0xAA0003E0u) {
+            uint32_t rd = w & 0x1Fu, rm = (w >> 16) & 0x1Fu;
+            holds = (holds & ~(1u << rd)) | ((holds >> rm & 1u) << rd);
+            continue;
+        }
+        if ((w & 0xFC000000u) == 0x94000000u || (w & 0xFFFFFC1Fu) == 0xD63F0000u) {
+            holds &= ~0x7FFFFu;
+            continue;
+        }
+        if ((w & 0x7F800000u) == 0x52800000u || (w & 0x7F800000u) == 0x12800000u) {
+            holds &= ~(1u << (w & 0x1Fu));
+            continue;
+        }
+        if (!ldr64_any(w, &base, &off) || !(holds >> base & 1u)) continue;
+
+        int32_t shift = off - COMPAT_TOOL_NAME_OFF;
+        if (shift < 0 || shift % 8 || shift > g_tool_shift) {
+            NP_ERR("np_compat_probe_head_shift: the name loads from +0x%x, which leaves the "
+                   "head %+d against a tail of %+d", (unsigned)off, shift, g_tool_shift);
+            return 0;
+        }
+        g_head_shift = shift;
+        g_head_verified = 1;
+        if (shift)
+            NP_LOG("np_compat_probe_head_shift: tool fields from +0x%x to install are %+d "
+                   "from the baseline (name 0x%x)", COMPAT_TOOL_HEAD_OFF, shift, (unsigned)off);
+        return 1;
+    }
+    NP_WARN("np_compat_probe_head_shift: no name load from the tool in 0x%lx",
+            (unsigned long)yld_register_tool);
+    return 0;
 }
 
 size_t np_compat_tool_stride(void) {
@@ -364,7 +444,8 @@ static int is_token(const char *s, const char *extra) {
 }
 
 static int is_tool_name(const char *s) {
-    return s && strncmp(s, TOOL_DIR_NAME, strlen(TOOL_DIR_NAME)) == 0 && is_token(s, "._-");
+    return s && (strcmp(s, ISOTOPE_TOOL) == 0 ||
+                 (strncmp(s, TOOL_DIR_NAME, strlen(TOOL_DIR_NAME)) == 0 && is_token(s, "._-")));
 }
 
 static int is_display(const char *s) {
@@ -382,6 +463,9 @@ static int parse_tool_line(char *line, tool_entry_t *out) {
          tok = strtok_r(NULL, "\t", &save))
         field[n++] = tok;
     if (n != 4) return 0;
+    if (!strcmp(field[0], ISOTOPE_TOOL) &&
+        (strcmp(field[1], "winehq-staging-11.18") || strcmp(field[2], "rosetta") || strcmp(field[3], "Isotope")))
+        return 0;
 
     if (!is_tool_name(field[0]) || !np_is_build_id(field[1])
         || (strcmp(field[2], "fex") != 0 && strcmp(field[2], "rosetta") != 0)
@@ -478,9 +562,31 @@ uint32_t np_compat_manager_tools_max(void) {
     return COMPAT_MANAGER_TOOLS_HEADROOM + (uint32_t)g_tool_count;
 }
 
+// Keep this ownership check in sync with DeploymentContent.checkLaunchers.
+#define RUN_SCRIPT_MARK "#!/bin/sh\n# notproton CrossOver compatibility tool shim\n"
+
+static int managed_launcher(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return errno == ENOENT;
+    if (!S_ISREG(st.st_mode)) return 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char head[sizeof(RUN_SCRIPT_MARK) - 1];
+    size_t got = fread(head, 1, sizeof(head), f);
+    fclose(f);
+    return got == sizeof(head) && memcmp(head, RUN_SCRIPT_MARK, sizeof(head)) == 0;
+}
+
 static int write_tool(const tool_entry_t *tool) {
     if (ensure_dir(tool->dir) != 0) {
         NP_WARN("np_compat_ensure_tool_manifest: cannot create %s", tool->dir);
+        return -1;
+    }
+
+    char path[768];
+    snprintf(path, sizeof(path), "%s/run", tool->dir);
+    if (!managed_launcher(path)) {
+        NP_WARN("np_compat_ensure_tool_manifest: refusing unmanaged launcher %s", path);
         return -1;
     }
 
@@ -488,7 +594,6 @@ static int write_tool(const tool_entry_t *tool) {
     snprintf(declaration, sizeof(declaration), TOOL_DECLARATION_FMT,
              tool->name, tool->display);
 
-    char path[768];
     int wrote = 0;
 
     // Rewritten every launch so field changes take effect. A rescan replaces it in
@@ -507,7 +612,10 @@ static int write_tool(const tool_entry_t *tool) {
     // every launch rather than leaving a stale copy behind.
     snprintf(path, sizeof(path), "%s/run", tool->dir);
     if (write_file(path, RUN_SCRIPT, 1) == 0) wrote++;
-    else NP_WARN("np_compat_ensure_tool_manifest: failed to write %s", path);
+    else {
+        NP_WARN("np_compat_ensure_tool_manifest: failed to write %s", path);
+        return -1;
+    }
 
     char line[80];
     snprintf(line, sizeof(line), "%s\n", tool->flavor);
@@ -526,21 +634,15 @@ static int write_tool(const tool_entry_t *tool) {
     return 0;
 }
 
-#define RUN_SCRIPT_MARK "\n# notproton CrossOver compatibility tool shim\n"
-
 static int written_here(const char *tool_dir) {
+    struct stat st;
+    if (lstat(tool_dir, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
     char path[768];
-    snprintf(path, sizeof(path), "%s/flavor", tool_dir);
-    if (access(path, F_OK) == 0) return 1;
-
     snprintf(path, sizeof(path), "%s/run", tool_dir);
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    char head[128];
-    size_t got = fread(head, 1, sizeof(head) - 1, f);
-    fclose(f);
-    head[got] = '\0';
-    return strstr(head, RUN_SCRIPT_MARK) != NULL;
+    if (lstat(path, &st) == 0) return managed_launcher(path);
+    if (errno != ENOENT) return 0;
+    snprintf(path, sizeof(path), "%s/flavor", tool_dir);
+    return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
 static void remove_tool(const char *tools_dir, const char *name) {
@@ -578,7 +680,12 @@ static void remove_unlisted_tools(const char *tools_dir) {
 
     struct dirent *e;
     while ((e = readdir(dir)) != NULL) {
-        if (strncmp(e->d_name, TOOL_DIR_NAME, strlen(TOOL_DIR_NAME)) != 0) continue;
+        if (!strcmp(e->d_name, ISOTOPE_TOOL)) {
+            char run[768];
+            int n = snprintf(run, sizeof(run), "%s/%s/run", tools_dir, ISOTOPE_TOOL);
+            struct stat st;
+            if (n < 0 || (size_t)n >= sizeof(run) || lstat(run, &st) || !managed_launcher(run)) continue;
+        } else if (strncmp(e->d_name, TOOL_DIR_NAME, strlen(TOOL_DIR_NAME)) != 0) continue;
         if (is_listed(e->d_name)) continue;
         remove_tool(tools_dir, e->d_name);
     }
@@ -627,16 +734,28 @@ const char *np_compat_tool_dir(void) {
     return g_tool_dir[0] ? g_tool_dir : NULL;
 }
 
+// Launch recognition does not grant permission to install or prune test profiles.
+static int is_launch_tool(const char *name, size_t len) {
+    static const char *const profiles[] = { ISOTOPE_TOOL, "isotope-proton-test", "isotope-test" };
+    if (len >= sizeof(TOOL_DIR_NAME) - 1 && !memcmp(name, TOOL_DIR_NAME, sizeof(TOOL_DIR_NAME) - 1))
+        return 1;
+    for (size_t i = 0; i < sizeof(profiles) / sizeof(profiles[0]); i++)
+        if (len == strlen(profiles[i]) && !memcmp(name, profiles[i], len)) return 1;
+    return 0;
+}
+
 int np_compat_runs_tool(const char *cmd) {
-    static const char lead[]    = "/compatibilitytools.d/" TOOL_DIR_NAME;
+    static const char lead[]    = "/compatibilitytools.d/";
     static const char run[]     = "'" TOOL_RUN " ";
     static const char run_dot[] = "/.'" TOOL_RUN " ";
     if (!cmd) return 0;
 
     for (const char *at = strstr(cmd, lead); at; at = strstr(at + 1, lead)) {
-        const char *p = at + sizeof(lead) - 1;
+        const char *name = at + sizeof(lead) - 1;
+        const char *p = name;
         while (is_name_char(*p, "._-"))
             p++;
+        if (!is_launch_tool(name, (size_t)(p - name))) continue;
         if (strncmp(p, run, sizeof(run) - 1) == 0 || strncmp(p, run_dot, sizeof(run_dot) - 1) == 0)
             return 1;
     }
@@ -785,22 +904,62 @@ static void free_tool_paths(uint8_t *tool) {
     }
 }
 
+static int readable_name(uint64_t p) {
+    char buf[64];
+    vm_size_t got = 0;
+    if (!np_plausible_addr(p)) return 0;
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)p, sizeof(buf), (vm_address_t)buf, &got)
+        != KERN_SUCCESS || !got)
+        return 0;
+    for (vm_size_t i = 0; i < got; i++) {
+        if (!buf[i]) return i > 0;
+        if ((unsigned char)buf[i] < 0x20 || (unsigned char)buf[i] > 0x7e) return 0;
+    }
+    return 0;
+}
+
+static atomic_int g_layout_bad;
+
+static int names_readable(const uint8_t *array, uint32_t count) {
+    if (g_layout_bad) return 0;
+    // Steam may replace a name without moving or resizing the array.
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *entry = array + (size_t)i * np_compat_tool_stride();
+        uint64_t p = *(const uint64_t *)(entry + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
+        if (p && !readable_name(p)) {
+            g_layout_bad = 1;
+            NP_ERR("np_compat: tool %u of %u has no readable name at +0x%x, so Isotope "
+                   "leaves the tool list alone", i, count, np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
+            return 0;
+        }
+    }
+    return 1;
+}
+
+const char *np_compat_tool_name(const void *tool) {
+    if (!tool || !g_head_verified || g_layout_bad) return NULL;
+    const char *name = *(const char *const *)((const uint8_t *)tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
+    return readable_name((uintptr_t)name) ? name : NULL;
+}
+
 static void *g_manager;
 
 void *np_compat_manager(void) {
-    return g_manager;
+    return g_head_verified && !g_layout_bad ? g_manager : NULL;
 }
 
 int np_compat_app_runs_tool(uint32_t appid) {
     const uint8_t *tool = np_compat_tool_for_app(g_manager, appid);
 
-    return tool && is_tool_name(*(const char *const *)(tool + COMPAT_TOOL_NAME_OFF));
+    return is_tool_name(np_compat_tool_name(tool));
 }
 
 static void *find_tool(void *compat_mgr, const char *wanted) {
+    if (!compat_mgr || !g_head_verified || g_layout_bad) return NULL;
     uint8_t *base = (uint8_t *)compat_mgr;
     uint8_t *array = *(uint8_t **)(base + COMPAT_MANAGER_TOOL_ARRAY_OFF);
     uint32_t count = *(uint32_t *)(base + COMPAT_MANAGER_TOOL_COUNT_OFF);
+    if (!count) return NULL;
     if (!array || count > np_compat_manager_tools_max()) {
         // Once, because Steam walks this for every windows-only app as the library
         // redraws and a count this wrong does not correct itself.
@@ -811,9 +970,10 @@ static void *find_tool(void *compat_mgr, const char *wanted) {
         return NULL;
     }
 
+    if (!names_readable(array, count)) return NULL;
     for (uint32_t i = 0; i < count; i++) {
         uint8_t *entry = array + (size_t)i * np_compat_tool_stride();
-        const char *name = *(const char **)(entry + COMPAT_TOOL_NAME_OFF);
+        const char *name = *(const char **)(entry + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
         if (name && strcmp(name, wanted) == 0)
             return entry;
     }
@@ -828,17 +988,26 @@ void np_compat_register_crossover(void *compat_mgr) {
     if (compat_mgr)
         g_manager = compat_mgr;
 
-    if (registered || !compat_mgr || !g_yld_register_tool)
+    if (registered || !compat_mgr || !g_yld_register_tool || !g_head_verified || g_layout_bad)
         return;
     registered = 1;
     load_tool_list_once();
+
+    // An empty list is valid. A malformed or unnamed entry is not a registration miss.
+    const uint8_t *base = compat_mgr;
+    const uint8_t *array = *(const uint8_t *const *)(base + COMPAT_MANAGER_TOOL_ARRAY_OFF);
+    uint32_t count = *(const uint32_t *)(base + COMPAT_MANAGER_TOOL_COUNT_OFF);
+    if (count && (!array || count > np_compat_manager_tools_max())) return;
+    for (uint32_t i = 0; i < count; i++) {
+        if (!np_compat_tool_name(array + (size_t)i * np_compat_tool_stride())) return;
+    }
 
     // YldRegisterTool copies the entry and its strings. Each buffer carries headroom
     // for a client that inserted a field. to_oslist=macos passes
     // the registration gate, from_oslist=windows intersects the app mask so the
     // dropdown keeps it, and appid 0 marks a manager-local tool the resolver routes
     // to the local run script.
-    uint8_t (*buffers)[COMPAT_TOOL_STRIDE + 64] = calloc((size_t)g_tool_count, sizeof(*buffers));
+    uint8_t (*buffers)[COMPAT_TOOL_STRIDE + COMPAT_TOOL_EXTRA] = calloc((size_t)g_tool_count, sizeof(*buffers));
     if (g_tool_count && !buffers) {
         NP_WARN("np_compat_register_crossover: out of memory, no tool registered");
         return;
@@ -855,11 +1024,13 @@ void np_compat_register_crossover(void *compat_mgr) {
             continue;
         }
 
+        // A rejected list is not evidence that the tool is missing.
+        if (g_layout_bad) break;
         uint8_t *tool = buffers[i];
         memset(tool, 0, sizeof(buffers[i]));
-        *(uint32_t *)(tool + COMPAT_TOOL_FLAGS_OFF)      = COMPAT_TOOL_FLAG_NO_APP;
-        *(const char **)(tool + COMPAT_TOOL_NAME_OFF)    = t->name;
-        *(const char **)(tool + COMPAT_TOOL_DISPLAY_OFF) = t->display;
+        *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_FLAGS_OFF)) = COMPAT_TOOL_FLAG_NO_APP;
+        *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) = t->name;
+        *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF)) = t->display;
         *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF)) = t->dir;
         *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_APPID_OFF)) = 0;
         *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_FROM_OSLIST_OFF)) = from_oslist;

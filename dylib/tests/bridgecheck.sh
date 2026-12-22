@@ -45,7 +45,8 @@ cross=""
 
 stage() {
 	: > "$work/log"
-	env bridge_src="$work/bridge" WINEPREFIX="$prefix" prefix_steam="$steam" \
+	env STEAM_COMPAT_CLIENT_INSTALL_PATH="$work/native client" verb=run \
+		bridge_src="$work/bridge" WINEPREFIX="$prefix" prefix_steam="$steam" \
 		log="$work/log" body="$body" wine_unix="$wine_unix" \
 		STEAM_COMPAT_DATA_PATH="$compat" cross="$cross" \
 		sh -ec 'eval "$body"; echo reached' > "$work/out" 2>&1 || true
@@ -55,6 +56,42 @@ staged() {
 	for f in $files; do cmp -s "$work/bridge/$f" "$steam/$f" && n=$((n + 1)); done
 	echo "$n"
 }
+
+echo "== a missing native Steam client stops the shim before staging"
+probe_client() {
+	: > "$work/log"
+	status=0
+	env HOME="$work/home" STEAM_COMPAT_CLIENT_INSTALL_PATH="$1" verb="$2" \
+		bridge_src="${3:-$work/bridge}" WINEPREFIX="$prefix" prefix_steam="$work/probe" \
+		log="$work/log" body="$body" wine_unix="$wine_unix" STEAM_COMPAT_DATA_PATH="" \
+		sh -ec 'eval "$body"; echo reached' > "$work/out" 2>&1 || status=$?
+}
+probe_client "$work/missing" waitforexitandrun
+is "missing client stops launch" 1 "$status"
+is "no bridge files staged" no "$(if [ -d "$work/probe" ]; then echo yes; else echo no; fi)"
+grep -F "$work/missing/steamclient.dylib" "$work/log" | grep -q STEAM_COMPAT_CLIENT_INSTALL_PATH || bad "client diagnostic" "path and fix" "$(cat "$work/log")"
+
+client="$work/native client"
+fallback="$work/home/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS"
+mkdir -p "$client" "$fallback"
+: > "$client/steamclient.dylib"
+probe_client "$work/missing" waitforexitandrun "$work/no-bridge"
+is "absent bridge needs no native client" reached "$(cat "$work/out")"
+probe_client "$client" waitforexitandrun
+is "explicit native client works without fallback" reached "$(cat "$work/out")"
+: > "$fallback/steamclient.dylib"
+chmod 000 "$client/steamclient.dylib"
+if [ ! -r "$client/steamclient.dylib" ]; then
+	probe_client "$client" run
+	is "unreadable explicit client does not fall back" 1 "$status"
+else
+	echo "  skip  current user can read mode 000"
+fi
+chmod 600 "$client/steamclient.dylib"
+probe_client "" run
+is "default bundle client allows staging" reached "$(cat "$work/out")"
+probe_client "$work/missing" runinprefix
+is "raw loader does not require a Steam client" reached "$(cat "$work/out")"
 
 echo "== a fresh prefix gets the whole bridge"
 stage

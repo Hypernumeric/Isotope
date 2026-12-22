@@ -7,6 +7,16 @@ enum Digest {
 
     private static let chunkSize = 1 << 20
 
+    private struct Mismatch: LocalizedError {
+        let asset: String
+        var errorDescription: String? { String(localized: "SHA-256 mismatch for \(asset).") }
+    }
+
+    static func verifySHA256(of archive: URL, expected: String, asset: String) async throws {
+        let actual = try await Task.detached(priority: .utility) { try sha256(of: archive) }.value
+        guard actual == expected else { throw Mismatch(asset: asset) }
+    }
+
     static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }

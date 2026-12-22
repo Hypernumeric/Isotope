@@ -13,6 +13,7 @@ struct GraphicsLayer: Sendable, Equatable, Identifiable {
     let summary: String
     let note: String?
     let url: URL
+    let sha256: String?
     // Folder inside the archive holding the DLLs that are staged into system32.
     let dllFolder: String
     // A library that has to sit in the runner instead, DXMT's winemetal.so.
@@ -37,6 +38,7 @@ final class GraphicsBackends {
                 string:
                     "https://github.com/Gcenx/DXVK-macOS/releases/download/v1.10.3-20230507-repack/dxvk-macOS-async-v1.10.3-20230507-repack.tar.gz"
             )!,
+            sha256: nil,
             dllFolder: "x64",
             unixLibrary: nil,
             overrides: "d3d10core=n,b;d3d11=n,b",
@@ -50,6 +52,7 @@ final class GraphicsBackends {
             url: URL(
                 string: "https://github.com/3Shain/dxmt/releases/download/v0.80/dxmt-v0.80-builtin.tar.gz"
             )!,
+            sha256: "8f260e36b5739e68f3bad613381441385c4dc7b85b78ba8de653d5a6a264529d",
             dllFolder: "x86_64-windows",
             unixLibrary: "x86_64-unix/winemetal.so",
             overrides: "d3d10core=n,b;d3d11=n,b;dxgi=n,b",
@@ -67,10 +70,17 @@ final class GraphicsBackends {
 
     private let plugins: URL
     private let runners: URL
+    private let temporaryDirectory: URL
 
-    init(plugins: URL = GraphicsBackends.pluginsFolder, runners: URL = SupportPaths.runners) {
+    init(plugins: URL = GraphicsBackends.pluginsFolder, runners: URL = SupportPaths.runners,
+         temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
         self.plugins = plugins
         self.runners = runners
+        self.temporaryDirectory = temporaryDirectory
+    }
+
+    var dxmtWarning: String? {
+        DXMTVariant.v080.missingDriverWarning(runners: runners, bridge: runners.deletingLastPathComponent().appending(path: "bridge"))
     }
 
     var isBusy: Bool {
@@ -122,7 +132,7 @@ final class GraphicsBackends {
             defer { try? FileManager.default.removeItem(at: archive) }
 
             states[layer.id] = .unpacking
-            try place(layer, archive: archive)
+            try await installDownloaded(layer, archive: archive)
             states[layer.id] = nil
             AppLog.note("installed \(layer.id) into \(plugins.path(percentEncoded: false))")
             return true
@@ -138,9 +148,21 @@ final class GraphicsBackends {
         states[id] = .downloading(fraction)
     }
 
-    func place(_ layer: GraphicsLayer, archive: URL) throws {
+    func installDownloaded(_ layer: GraphicsLayer, archive: URL) async throws {
+        if let expected = layer.sha256 {
+            try await Digest.verifySHA256(of: archive, expected: expected, asset: layer.url.lastPathComponent)
+        }
+        try await Task.detached(priority: .utility) { [self] in
+            try place(layer, archive: archive)
+            guard layer.id == "dxmt", let build = SupportedRunners.build(id: DXMTVariant.buildID) else { return }
+            let bridge = runners.deletingLastPathComponent().appending(path: "bridge")
+            _ = try DXMTVariant.v080.prepare(build, runners: runners, bridge: bridge)
+        }.value
+    }
+
+    nonisolated func place(_ layer: GraphicsLayer, archive: URL) throws {
         let files = FileManager.default
-        let staging = files.temporaryDirectory.appending(path: "notproton-\(layer.id)-\(UUID().uuidString)")
+        let staging = temporaryDirectory.appending(path: "notproton-\(layer.id)-\(UUID().uuidString)")
         try files.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: staging) }
 
@@ -157,6 +179,11 @@ final class GraphicsBackends {
         }
 
         let destination = plugins.appending(path: layer.id)
+        for dir in [plugins.deletingLastPathComponent(), plugins, destination] {
+            if let kind = fileType(dir), kind != .typeDirectory {
+                throw Failure("Invalid plugin directory: \(dir.path)")
+            }
+        }
         try files.createDirectory(at: destination, withIntermediateDirectories: true)
         for file in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
             let target = destination.appending(path: file.lastPathComponent)
@@ -167,6 +194,13 @@ final class GraphicsBackends {
         if let library = layer.unixLibrary, let source = try tree(in: staging).first(where: {
             $0.path.hasSuffix("/" + library)
         }) {
+            // The panel copies everything inside dxmt to system32.
+            if layer.id == "dxmt", fileType(source) == .typeRegular, Digest.sha256IfPresent(source) == DXMTVariant.v080.metal {
+                let cache = plugins.appending(path: DXMTVariant.cachedMetal)
+                if fileType(cache) != .typeRegular || Digest.sha256IfPresent(cache) != DXMTVariant.v080.metal {
+                    try Data(contentsOf: source, options: .mappedIfSafe).write(to: cache, options: .atomic)
+                }
+            }
             addRunnerLibrary(source)
         }
 
@@ -176,20 +210,31 @@ final class GraphicsBackends {
         }
     }
 
+    nonisolated private func fileType(_ url: URL) -> FileAttributeType? {
+        try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+    }
+
     // DXMT's Metal half is loaded by the Windows side from the runner's unix folder.
-    private func addRunnerLibrary(_ source: URL) {
+    nonisolated private func addRunnerLibrary(_ source: URL) {
         let files = FileManager.default
+        guard fileType(runners.deletingLastPathComponent()) == .typeDirectory,
+              fileType(runners) == .typeDirectory else { return }
         let runnerDirs = (try? files.contentsOfDirectory(at: runners, includingPropertiesForKeys: nil)) ?? []
-        for runner in runnerDirs {
-            let unix = runner.appending(path: "CrossOver/lib/wine/x86_64-unix")
-            guard files.fileExists(atPath: unix.path(percentEncoded: false)) else { continue }
+        // The shared variant owns its library; keep the supported stock runner pristine.
+        let stock = SupportPaths.runnerRoot(forBuild: DXMTVariant.buildID, runners: runners)
+        for runner in runnerDirs where runner.lastPathComponent != stock.lastPathComponent {
+            let root = runner.appending(path: "CrossOver")
+            let wine = root.appending(path: "lib/wine")
+            let unix = wine.appending(path: "x86_64-unix")
+            guard [runner, root, root.appending(path: "lib"), wine, unix].allSatisfy({ fileType($0) == .typeDirectory }) else { continue }
             let target = unix.appending(path: source.lastPathComponent)
+            if let kind = fileType(target), kind != .typeRegular { continue }
             try? files.removeItem(at: target)
             try? files.copyItem(at: source, to: target)
         }
     }
 
-    private func tree(in root: URL) throws -> [URL] {
+    nonisolated private func tree(in root: URL) throws -> [URL] {
         let files = FileManager.default
         guard let walk = files.enumerator(at: root, includingPropertiesForKeys: nil) else { return [] }
         return walk.compactMap { $0 as? URL }

@@ -209,12 +209,18 @@ struct TemplateCleanupTests {
         try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
         let status = SystemStatus()
 
-        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library])
+        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library],
+            acquireInstallationLock: {
+                try DeploymentContent.acquireInstallationLock(in: layout.root, steamFolder: nil)
+            })
         #expect(status.templateCleanupFailure == nil)
         #expect(FileManager.default.fileExists(atPath: layout.template.path))
 
         try #require(flock(fd, LOCK_UN) == 0)
-        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library])
+        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library],
+            acquireInstallationLock: {
+                try DeploymentContent.acquireInstallationLock(in: layout.root, steamFolder: nil)
+            })
         #expect(status.templateCleanupFailure == nil)
         #expect(!FileManager.default.fileExists(atPath: layout.template.path))
         #expect(FileManager.default.fileExists(atPath: layout.lock.path))
@@ -230,12 +236,18 @@ struct TemplateCleanupTests {
         try FileManager.default.moveItem(at: layout.library.root, to: unmounted)
         let status = SystemStatus()
 
-        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library])
+        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library],
+            acquireInstallationLock: {
+                try DeploymentContent.acquireInstallationLock(in: layout.root, steamFolder: nil)
+            })
         #expect(!FileManager.default.fileExists(atPath: layout.library.root.path))
         #expect(status.templateCleanupFailure == nil)
 
         try FileManager.default.moveItem(at: unmounted, to: layout.library.root)
-        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library])
+        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library],
+            acquireInstallationLock: {
+                try DeploymentContent.acquireInstallationLock(in: layout.root, steamFolder: nil)
+            })
         #expect(!FileManager.default.fileExists(atPath: layout.template.path))
         #expect(status.templateCleanupFailure == nil)
     }
@@ -257,16 +269,25 @@ struct TemplateCleanupTests {
         try #require(clonefile(file.path, otherTemplate.appending(path: "ntdll.dll").path, 0) == 0)
         let status = SystemStatus()
 
-        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library, other])
+        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library, other],
+            acquireInstallationLock: {
+                try DeploymentContent.acquireInstallationLock(in: layout.root, steamFolder: nil)
+            })
         #expect(try #require(status.templateSizes[build]?.values.reduce(0, +)) >= 8 << 20)
         #expect(try #require(status.runnerSizes[build]) < 1 << 20)
         let before = try #require(status.templateSizes[build]?.values.reduce(0, +))
 
         try Data(repeating: 8, count: 4 << 20).write(to: layout.template.appending(path: "new-file"))
-        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library, other])
+        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library, other],
+            acquireInstallationLock: {
+                try DeploymentContent.acquireInstallationLock(in: layout.root, steamFolder: nil)
+            })
         #expect(try #require(status.templateSizes[build]?.values.reduce(0, +)) >= before + (4 << 20))
 
-        await status.refreshRunnerStorage(runners: layout.runners, libraries: [other])
+        await status.refreshRunnerStorage(runners: layout.runners, libraries: [other],
+            acquireInstallationLock: {
+                try DeploymentContent.acquireInstallationLock(in: layout.root, steamFolder: nil)
+            })
         #expect(try #require(status.templateSizes[build]?.values.reduce(0, +)) < 5 << 20)
     }
 
@@ -286,7 +307,10 @@ struct TemplateCleanupTests {
         }
         let status = SystemStatus()
 
-        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library])
+        await status.refreshRunnerStorage(runners: layout.runners, libraries: [layout.library],
+            acquireInstallationLock: {
+                try DeploymentContent.acquireInstallationLock(in: layout.root, steamFolder: nil)
+            })
         let sizes = try #require(status.templateSizes[build])
         #expect(try #require(sizes[.fex]) >= 4 << 20)
         #expect(try #require(sizes[.rosetta]) >= 1 << 20)

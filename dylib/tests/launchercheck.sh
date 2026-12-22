@@ -47,9 +47,180 @@ apps() { (cd "$loader_root" && for b in *.app; do [ -e "$b" ] && printf '%s|' "$
 plist_inode() { stat -f %i "$loader_app/Contents/Info.plist"; }
 leftover() { (cd "$loader_root" && n=0 && for b in .build.*; do [ -e "$b" ] && n=$((n + 1)); done; echo "$n"); }
 
+echo '== Steam AutoCloud profile handoff =='
+(
+  cloud_body=$(sed -n '/^np_cloud_sync() {$/,/^} # end cloud sync$/p' "$SRC")
+  [ -n "$cloud_body" ] || { echo 'FAIL missing cloud sync'; exit 1; }
+  eval "$cloud_body"
+  dialog=$(sed -n '/^np_profile_dialog() {$/,/^}$/p' "$SRC")
+  [ -n "$dialog" ] || { echo 'FAIL: missing gated profile dialog'; exit 1; }
+  eval "$dialog"
+  osascript() { printf '%s\n' "$@" > "$T/dialog-args"; cat >"$T/dialog-source"; echo 'Local copy'; }
+  verb=run
+  if np_profile_dialog cloud 9001 a.sav; then exit 1; fi
+  test ! -e "$T/dialog-args"
+  verb=waitforexitandrun
+  test "$(np_profile_dialog cloud 9001 'a b.sav')" = 'Local copy'
+  test "$(cat "$T/dialog-args")" = "$(printf '%s\n' - cloud 9001 'a b.sav')"
+  grep -F 'buttons {"Cancel", "Cloud copy", "Local copy"} default button "Cancel" cancel button "Cancel"' "$T/dialog-source" >/dev/null || { echo 'FAIL conflict buttons'; exit 1; }
+  grep -F 'Which copy would you like to keep?' "$T/dialog-source" >/dev/null || { echo 'FAIL friendly question'; exit 1; }
+  game_name='Test: A & B'
+  ok 'evaluator cannot prompt; game pass passes names as data'
+
+  T=$(cd -P "$T" && pwd -P)
+  client_root="$T/Cloud Steam"; app_id=9001; export SteamUser=fixture
+  WINEPREFIX="$T/steamapps/compatdata/$app_id/pfx"
+  account="$client_root/userdata/123/$app_id"; log="$T/cloud.log"
+  mkdir -p "$client_root/config" "$account/ac/WinAppDataLocal/Game" "$WINEPREFIX/drive_c/users"
+  printf '"users"\n{\n"76561197960265851"\n{\n"AccountName" "fixture"\n}\n}\n' > "$client_root/config/loginusers.vdf"
+  localroot="$WINEPREFIX/drive_c/users/$(id -un)/AppData/Local/Game"
+  syncroot="$WINEPREFIX/drive_c/users/steamuser/AppData/Local/Game"
+  mkdir -p "$localroot" "$syncroot"
+  printf '"Local AppData"="C:\\\\users\\\\%s\\\\AppData\\\\Local"\n' "$(id -un)" > "$WINEPREFIX/user.reg"
+  printf old > "$account/ac/WinAppDataLocal/Game/a.sav"
+  sha=$(shasum "$account/ac/WinAppDataLocal/Game/a.sav" | awk '{print $1}')
+  meta() { printf '"9001"\n{\n"%s"\n{\n"root" "3"\n"size" "3"\n"sha" "%s"\n"syncstate" "1"\n"persiststate" "0"\n}\n}\n' "$1" "$sha" > "$account/remotecache.vdf"; }
+  meta Game/a.sav
+  snap=$(np_cloud_sync prepare)
+  test -n "$snap" && test "$(cat "$localroot/a.sav")" = old || exit 1
+  cmp "$localroot/a.sav" "$syncroot/a.sav"
+  printf new > "$localroot/a.sav"
+  np_cloud_sync finish "$snap"
+  test "$(cat "$syncroot/a.sav")" = new
+  test "$(cat "$account/ac/WinAppDataLocal/Game/a.sav")" = old
+  ok 'missing save restored and game writes mirrored before exit without touching Steam cache'
+  snap=$(np_cloud_sync prepare)
+  printf alt > "$syncroot/a.sav"
+  if np_cloud_sync finish "$snap"; then exit 1; fi
+  review=$(np_cloud_sync prepare)
+  case "$review" in review:*:"Test: A & B"*"Game Progress"*"a.sav"*"Your local save differs"*"Local copy"*"Cloud copy"*) ;; *) exit 1 ;; esac
+  test "$(cat "$localroot/a.sav")" = new && test "$(cat "$syncroot/a.sav")" = alt || exit 1
+  ok 'concurrent change and conflict held for review'
+  (
+    meta Game/Input.ini
+    printf abcd > "$localroot/Input.ini"; printf old > "$syncroot/Input.ini"
+    touch -t 202501021200 "$syncroot/Input.ini"; touch -t 202501031300 "$localroot/Input.ini"
+    msg=$(np_cloud_sync prepare)
+    case "$msg" in review:*:"Test: A & B"*"Control Settings"*Input.ini*"Your local settings differ"*"Saved on this Mac"*"2025-01-03 13:00:00"*"4 bytes"*Newer*"Last synced with Steam Cloud"*"2025-01-02 12:00:00"*"3 bytes") ;; *) echo 'FAIL controls metadata'; exit 1 ;; esac
+    token=${msg#review:}; token=${token%%:*}
+    touch -t 202501041300 "$syncroot/Input.ini"
+    if np_cloud_sync prepare "$token" w; then exit 1; fi
+    case "$(np_cloud_sync prepare)" in *"Cloud copy"*"3 bytes"*Newer) ;; *) exit 1 ;; esac
+    touch -r "$localroot/Input.ini" "$syncroot/Input.ini"
+    case "$(np_cloud_sync prepare)" in *Newer*) exit 1 ;; esac
+    printf alt > "$syncroot/Input.ini"
+    case "$(np_cloud_sync prepare)" in *"Steam sync folder (sync not verified)"*) ;; *) exit 1 ;; esac
+    meta Game/other.dat
+    printf old > "$syncroot/other.dat"; head -c 12500 /dev/zero > "$localroot/other.dat"
+    case "$(np_cloud_sync prepare)" in *"Game File"*other.dat*"Your local file differs"*"12.5 KB"*) ;; *) exit 1 ;; esac
+    meta Game/a.sav
+    ok 'controls dates, sizes, both newer labels, ties and stale display refusal'
+  )
+  eval "$(sed -n '/^np_cloud_prepare() {$/,/^} # end cloud prepare$/p' "$SRC")"
+  np_cloud_decision() { echo Cancel; }
+  if np_cloud_prepare; then exit 1; fi
+  test "$(cat "$localroot/a.sav")" = new
+  np_cloud_decision() { echo 'Local copy'; }
+  np_cloud_prepare
+  test "$(cat "$syncroot/a.sav")" = new
+  printf alt > "$syncroot/a.sav"
+  np_cloud_decision() { printf rev > "$localroot/a.sav"; echo 'Cloud copy'; }
+  if np_cloud_prepare; then exit 1; fi
+  test "$(cat "$localroot/a.sav")" = rev
+  np_cloud_decision() { echo 'Cloud copy'; }
+  np_cloud_prepare
+  test "$(cat "$localroot/a.sav")" = alt
+  ok 'cancel, both choices and stale review rejection'
+  printf '"accountid" "999"\n' > "$syncroot/steam_autocloud.vdf"
+  if np_cloud_sync prepare; then exit 1; fi
+  printf '"accountid" "123"\n' > "$syncroot/steam_autocloud.vdf"
+  test -n "$(np_cloud_sync prepare)"
+  ok 'foreign account marker refused'
+  (
+    export ISOTOPE_CLOUD_LAYOUT=split
+    external="$client_root/steamapps/compatdata/$app_id/pfx/drive_c/users/steamuser/AppData/Local/Game"
+    mkdir -p "$external"
+    mv "$account/ac" "$account/held"
+    mv "$syncroot" "$syncroot-held"
+    printf old > "$external/a.sav"
+    cp "$syncroot-held/steam_autocloud.vdf" "$external/steam_autocloud.vdf"
+    review=$(np_cloud_sync prepare) || { cat "$log"; exit 1; }
+    case "$review" in review:*:"Test: A & B"*"Game Progress"*"a.sav"*"Your local save differs"*"Local copy"*"Cloud copy"*) ;; *) exit 1 ;; esac
+    test ! -e "$syncroot" && test "$(cat "$external/a.sav")" = old || exit 1
+    np_cloud_decision() { echo 'Local copy'; }
+    np_cloud_prepare
+    cmp "$external/a.sav" "$localroot/a.sav"
+    printf end > "$localroot/a.sav"
+    np_cloud_sync finish "$cloud_snapshot"
+    cmp "$external/a.sav" "$localroot/a.sav"
+    test ! -e "$syncroot"
+    mv "$external/steam_autocloud.vdf" "$external/held"
+    if np_cloud_sync prepare; then exit 1; fi
+    mv "$external/held" "$external/steam_autocloud.vdf"
+    mv "$external" "$external-held"; ln -s "$external-held" "$external"
+    if np_cloud_sync prepare; then exit 1; fi
+    printf alt > "$localroot/a.sav"
+    mv "$account/held" "$account/ac"; mv "$syncroot-held" "$syncroot"
+    ok 'split Steam library and game prefix: conflict, exit mirror, marker and link guards'
+  )
+  for pair in '2:Documents' '4:AppData/Roaming' '9:Saved Games' '12:AppData/LocalLow'; do
+    sub=${pair#*:}; key=${pair%%:*}
+    win=$(printf '%s' "$sub" | sed 's|/|\\\\|g')
+    printf '"folder"="C:\\\\users\\\\%s\\\\%s"\n' "$(id -un)" "$win" >> "$WINEPREFIX/user.reg"
+    syncfile="$WINEPREFIX/drive_c/users/steamuser/$sub/Game/a.sav"
+    mkdir -p "${syncfile%/*}"; printf old > "$syncfile"
+    meta Game/a.sav
+    sed "s/\"root\" \"3\"/\"root\" \"$key\"/" "$account/remotecache.vdf" > "$T/changed"
+    cp "$T/changed" "$account/remotecache.vdf"
+    test -n "$(np_cloud_sync prepare)"
+    cmp "$syncfile" "$WINEPREFIX/drive_c/users/$(id -un)/$sub/Game/a.sav"
+  done
+  ok 'Documents, Roaming, Saved Games and LocalLow'
+  meta ../escape
+  if np_cloud_sync prepare; then exit 1; fi
+  meta Game/a.sav
+  mv "$localroot" "$localroot-held"; ln -s "$localroot-held" "$localroot"
+  if np_cloud_sync prepare; then exit 1; fi
+  test "$(cat "$localroot-held/a.sav")" = alt
+  ok 'traversal and linked save directories refused'
+)
+
 echo "== final paths =="
 case "$launcher_body" in *loader_stage*|*loader_contents*|*loader_macos*|*loader_work*) bad "launcher has no staging paths" "none" "staging path" ;; *) ok "launcher has no staging paths" ;; esac
 is "WINELOADER points at the installed bundle" '  WINELOADER="$loader_app/Contents/MacOS/wine"' "$loader_line"
+
+echo '== Game Mode executable identity =='
+(
+  loader_root="$T/game mode"
+  mkdir -p "$loader_root"
+  wine_unix="$T/runner"
+  printf '#!/bin/sh\nexit 0\n' > "$wine_unix/wine"
+  chmod +x "$wine_unix/wine"
+  stage 'Game Mode'
+  ln -s "$wine_unix/a.so" "$loader_stage/Contents/MacOS/a.so"
+  ln -s "$wine_unix/b.so" "$loader_stage/Contents/MacOS/b.so"
+  installed="$loader_app/Contents/MacOS/wine"
+  ln "$wine_unix/wine" "$loader_stage/Contents/MacOS/wine"
+  install_bundle
+  [ "$installed" -ef "$wine_unix/wine" ] || exit 1
+  staging=$(sed -n '/^# Invokes macOS Game Mode$/,/^fi$/p' "$SRC")
+  [ -n "$staging" ] || exit 1
+  for pass in migrate reuse; do
+    before=$(plist_inode)
+    stage 'Game Mode'
+    loader_macos="$loader_stage/Contents/MacOS"
+    WINELOADER="$wine_unix/wine"
+    eval "$staging"
+    [ "$WINELOADER" = "$installed" ] || exit 1
+    install_bundle
+    cmp "$installed" "$wine_unix/wine"
+    if [ "$installed" -ef "$wine_unix/wine" ]; then
+      echo 'FAIL: game executable still shares the runtime inode'; exit 1
+    fi
+    if [ "$pass" = reuse ]; then [ "$before" = "$(plist_inode)" ] || exit 1; fi
+  done
+  ok 'independent game loader, upgrades old hard link once and reuses copy'
+)
 
 echo "== bundle names =="
 for pair in '.hack//G.U. Last Recode|hackG.U. Last Recode' '...|Steam Game' '//|Steam Game' 'Half-Life 2|Half-Life 2' 'a.b|a.b'; do
@@ -298,5 +469,48 @@ is 'inherited log writer does not delay shutdown' yes "$([ $(($(date +%s) - star
 is 'Wine exit status retained' 37 "$rc"
 is 'unterminated tail retained' final-marker "$(tail -c 12 "$loader_root/notproton-wine.log")"
 
+echo '== Game Mode helper and logger =='
+export HOME="$T/home"
+np_support="$HOME/Library/Application Support/notproton"
+CX_ROOT="$T/runner"
+mkdir -p "$np_support" "$CX_ROOT/lib/apple_crossarchitecture" "$T/game dir" "$T/bin"
+printf '%s\n' '#!/bin/sh' 'echo 27.1' > "$T/bin/sw_vers"
+chmod +x "$T/bin/sw_vers"
+export PATH="$T/bin:$PATH" NOTPROTON_GAME_CWD="$T/game dir"
+loader_macos="$T"
+WINELOADER="$T/fake wine"
+cat > "$WINELOADER" <<'WINE'
+#!/bin/sh
+printf '%s\n' "$PWD" "$#" "$@" > "$HOME/args"
+sleep 4 &
+printf final-marker
+exit 37
+WINE
+chmod +x "$WINELOADER"
+for mode in missing native cross; do
+  wine_unix="$CX_ROOT/lib/wine/aarch64-unix"
+  if [ "$mode" = native ]; then
+    wine_unix="$CX_ROOT/lib/wine/x86_64-unix"
+    cat > "$np_support/ownlaunch" <<'HELPER'
+#!/bin/sh
+printf '%s\n' "$1" "$2" "$3" > "$HOME/helper"
+shift 3
+exec "$@"
+HELPER
+    chmod +x "$np_support/ownlaunch"
+  fi
+  eval "cat > \"\$loader_macos/launcher\" <<LAUNCHER
+$launcher_body"
+  rc=0; NOTPROTON_FEATURE_DYLIBS='test path' sh "$T/launcher" --env 'a=b c' '' || rc=$?
+  is "$mode status" 37 "$rc"
+  is "$mode cwd and argv" "$(printf '%s\n' "$T/game dir" 3 --env 'a=b c')" "$(cat "$HOME/args")"
+  is "$mode logger drained" final-marker "$(tail -c 12 "$loader_root/notproton-wine.log")"
+  is "$mode pipe removed" '' "$(find "$loader_root" -type p)"
+  if [ "$mode" = cross ]; then
+    is 'CrossArch helper arguments' "$(printf '%s\n' NOTPROTON_4K_PAGES=1 NOTPROTON_NO_DISCLAIM=1 'DYLD_INSERT_LIBRARIES=test path')" "$(cat "$HOME/helper" 2>/dev/null)"
+  else
+    is "$mode bypasses helper" no "$(if test -e "$HOME/helper"; then echo yes; else echo no; fi)"
+  fi
+done
 [ "$fails" -eq 0 ] || { echo "launchercheck: $fails failed"; exit 1; }
 echo "launchercheck: all passed"

@@ -59,6 +59,9 @@ TEST_CC     := $(CC) -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) -std=c17 -g \
 
 GENERATED_DIR := $(OUT_DIR)/generated
 RUN_SCRIPT_H  := $(GENERATED_DIR)/compat_run.h
+RUN_SCRIPT    := $(GENERATED_DIR)/compat_run.sh
+PROFILE_TOOL  := $(GENERATED_DIR)/profile-launcher
+PROFILE_MODEL := app/Sources/NotProtonApp/Model
 CFLAGS += -I$(GENERATED_DIR)
 
 ARM64_DYLIB := $(OUT_DIR)/notproton.arm64.dylib
@@ -73,7 +76,7 @@ DEPS := $(OBJS:.o=.d)
         featcheck featstagecheck \
         tests-list overlay-shim overlay-shim-install overlay-shim-tests \
         overlay-shim-bench iconmaker icon \
-        appinfo helpers-install ntdll-resolve bridge runcheck compatcheck envpasscheck \
+        appinfo ownlaunch ownlaunch-check plugin-host plugin-host-install helpers-install ntdll-resolve bridge runcheck compatcheck envpasscheck \
         compatsvc-check prefixstate-check defaults-check compatpage-check defaults-drift shortcutcheck scriptcheck envcheck buildcheck settingscheck routecheck bridgecheck gamedrivecheck launchercheck launch-shell activatecheck FORCE
 
 APP_PAYLOAD := app/Sources/NotProtonApp/Resources/payload
@@ -95,54 +98,54 @@ tests-list:
 # A check with no inputs left is reported
 SKIP = echo "==> $(1): $(2) not present, skipped"
 
-runcheck:
+runcheck: $(RUN_SCRIPT)
 	@if ! command -v shellcheck >/dev/null 2>&1; then \
 		$(call SKIP,runcheck,shellcheck); exit 0; fi; \
-	shellcheck dylib/feats/compat_run.sh && sh -n dylib/feats/compat_run.sh && \
+	shellcheck $(RUN_SCRIPT) && sh -n $(RUN_SCRIPT) && \
 	echo "==> runcheck: the run script lints and parses clean"
 
 .PHONY: seedcheck
-seedcheck:
+seedcheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/seedcheck.sh ]; then $(call SKIP,seedcheck,dylib/tests/seedcheck.sh); exit 0; fi; \
-	sh dylib/tests/seedcheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/seedcheck.sh $(RUN_SCRIPT)
 
-envcheck:
+envcheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/envcheck.sh ]; then $(call SKIP,envcheck,dylib/tests/envcheck.sh); exit 0; fi; \
-	sh dylib/tests/envcheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/envcheck.sh $(RUN_SCRIPT)
 
-buildcheck:
+buildcheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/buildcheck.sh ]; then $(call SKIP,buildcheck,dylib/tests/buildcheck.sh); exit 0; fi; \
-	sh dylib/tests/buildcheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/buildcheck.sh $(RUN_SCRIPT)
 
-settingscheck:
+settingscheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/settingscheck.sh ]; then $(call SKIP,settingscheck,dylib/tests/settingscheck.sh); exit 0; fi; \
-	sh dylib/tests/settingscheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/settingscheck.sh $(RUN_SCRIPT)
 
-routecheck:
+routecheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/routecheck.sh ]; then $(call SKIP,routecheck,dylib/tests/routecheck.sh); exit 0; fi; \
-	sh dylib/tests/routecheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/routecheck.sh $(RUN_SCRIPT)
 
-bridgecheck:
+bridgecheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/bridgecheck.sh ]; then $(call SKIP,bridgecheck,dylib/tests/bridgecheck.sh); exit 0; fi; \
-	sh dylib/tests/bridgecheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/bridgecheck.sh $(RUN_SCRIPT)
 
-envpasscheck:
+envpasscheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/envpasscheck.sh ]; then \
 		$(call SKIP,envpasscheck,dylib/tests/envpasscheck.sh); exit 0; fi; \
-	sh dylib/tests/envpasscheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/envpasscheck.sh $(RUN_SCRIPT)
 
-featstagecheck:
+featstagecheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/featstagecheck.sh ]; then \
 		$(call SKIP,featstagecheck,dylib/tests/featstagecheck.sh); exit 0; fi; \
-	sh dylib/tests/featstagecheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/featstagecheck.sh $(RUN_SCRIPT)
 
-gamedrivecheck:
+gamedrivecheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/gamedrivecheck.sh ]; then $(call SKIP,gamedrivecheck,dylib/tests/gamedrivecheck.sh); exit 0; fi; \
-	sh dylib/tests/gamedrivecheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/gamedrivecheck.sh $(RUN_SCRIPT)
 
-launchercheck:
+launchercheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/launchercheck.sh ]; then $(call SKIP,launchercheck,dylib/tests/launchercheck.sh); exit 0; fi; \
-	sh dylib/tests/launchercheck.sh dylib/feats/compat_run.sh
+	sh dylib/tests/launchercheck.sh $(RUN_SCRIPT)
 
 .PHONY: mincheck
 mincheck:
@@ -465,7 +468,15 @@ $(OUT_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(RUN_SCRIPT_H): dylib/feats/compat_run.sh dylib/embed_script.py
+$(PROFILE_TOOL): tools/profile-launcher/main.swift $(PROFILE_MODEL)/GameProfiles.swift $(PROFILE_MODEL)/GameProfileRouting.swift
+	@mkdir -p $(GENERATED_DIR)
+	swiftc -swift-version 6 $^ -o $@
+
+$(RUN_SCRIPT): dylib/feats/compat_run.sh profiles/games.json $(PROFILE_TOOL)
+	$(PROFILE_TOOL) $< profiles/games.json $@
+	chmod +x $@
+
+$(RUN_SCRIPT_H): $(RUN_SCRIPT) dylib/embed_script.py
 	@mkdir -p $(GENERATED_DIR)
 	python3 dylib/embed_script.py $< $@ RUN_SCRIPT
 
@@ -561,10 +572,55 @@ $(APPINFO): helpers/appinfo.swift
 	swiftc -O -target $(ARCH)-apple-macos$(MIN_VER) -o $@ $<
 	@echo "==> Built $@"
 
-helpers-install: $(ICONMAKER) $(APPINFO)
+OWNLAUNCH := $(OUT_DIR)/ownlaunch
+
+ownlaunch: $(OWNLAUNCH)
+
+# Hardened so the Steam Overlay and plugins don't load into ownlaunch before the game.
+$(OWNLAUNCH): helpers/ownlaunch.c
+	@mkdir -p $(OUT_DIR)
+	$(CC) -O2 -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) -Wall -Wextra -o $@ $<
+	codesign -f -s - --options runtime $@
+	@echo "==> Built $@"
+
+OWNLAUNCH_CHECK := $(OUT_DIR)/ownlaunch-check
+
+ownlaunch-check: $(OWNLAUNCH)
+	@if [ ! -f dylib/tests/ownlaunch-check.c ]; then $(call SKIP,ownlaunch-check,dylib/tests/ownlaunch-check.c); exit 0; fi; \
+	mkdir -p $(OUT_DIR) && \
+	$(TEST_CC) -O1 -o $(OWNLAUNCH_CHECK) dylib/tests/ownlaunch-check.c && \
+	cp -f $(OWNLAUNCH_CHECK) $(OWNLAUNCH_CHECK)-hardened && \
+	codesign -f -s - --options runtime $(OWNLAUNCH_CHECK)-hardened 2>/dev/null && \
+	$(TEST_CC) -O1 -dynamiclib -DOWNLAUNCH_INSERT -o $(OUT_DIR)/ownlaunch-insert.dylib dylib/tests/ownlaunch-check.c && \
+	$(OWNLAUNCH_CHECK) $(OWNLAUNCH) $(OUT_DIR)/ownlaunch-insert.dylib
+
+PLUGIN_HOST_SRC   := plugin-host/plugin_host.c
+PLUGIN_HOST_HDR   := plugin-host/notproton_plugin.h
+PLUGIN_HOST_ARM   := $(OUT_DIR)/plugin-host.arm64.dylib
+PLUGIN_HOST_X86   := $(OUT_DIR)/plugin-host.x86_64.dylib
+PLUGIN_HOST       := $(OUT_DIR)/plugin-host.dylib
+PLUGIN_HOST_FLAGS := -mmacosx-version-min=$(MIN_VER) $(AVAIL) -std=c17 -dynamiclib -O2 -Wall -Wextra \
+	-install_name @rpath/plugin-host.dylib
+
+plugin-host: $(PLUGIN_HOST)
+
+$(PLUGIN_HOST): $(PLUGIN_HOST_SRC) $(PLUGIN_HOST_HDR)
+	@mkdir -p $(OUT_DIR)
+	$(CC) -arch arm64 $(PLUGIN_HOST_FLAGS) -o $(PLUGIN_HOST_ARM) $<
+	$(CC) -arch x86_64 $(PLUGIN_HOST_FLAGS) -o $(PLUGIN_HOST_X86) $<
+	lipo -create $(PLUGIN_HOST_ARM) $(PLUGIN_HOST_X86) -output $@
+	codesign -fs - $@
+	@lipo -info $@
+
+plugin-host-install: $(PLUGIN_HOST)
+	$(call install_atomically,$(PLUGIN_HOST),$(SUPPORT_DIR)/plugin-host.dylib)
+	@echo "==> Installed: $(SUPPORT_DIR)/plugin-host.dylib"
+
+helpers-install: $(ICONMAKER) $(APPINFO) $(OWNLAUNCH)
 	$(call install_atomically,$(ICONMAKER),$(SUPPORT_DIR)/iconmaker)
 	$(call install_atomically,$(APPINFO),$(SUPPORT_DIR)/appinfo)
-	@echo "==> Installed: $(SUPPORT_DIR)/{iconmaker,appinfo}"
+	$(call install_atomically,$(OWNLAUNCH),$(SUPPORT_DIR)/ownlaunch)
+	@echo "==> Installed: $(SUPPORT_DIR)/{iconmaker,appinfo,ownlaunch}"
 
 dobby:
 	@mkdir -p $(DOBBY_DIR)
@@ -635,14 +691,37 @@ bridge:
 fonts:
 	fonts/build.sh
 
-app-payload: $(TARGET) $(OVERLAY_SHIM) $(ICONMAKER) $(APPINFO)
+# Run in a subshell so the early exits and cleanup apply only to the driver.
+define stage_app_driver
+( set -eu; dir="$(1)/bridge"; dst="$$dir/winemac-dxmt-11.18.so"; \
+	if [ -L "$(1)" ] || [ -L "$$dir" ] || [ -L "$$dst" ]; then echo "Refusing linked driver destination" >&2; exit 1; fi; \
+	if [ -e "$$dst" ] && [ ! -f "$$dst" ]; then echo "Not a regular file: $$dst" >&2; exit 1; fi; \
+	if [ -z "$${ISOTOPE_DRIVER:-}" ]; then rm -f "$$dst"; exit 0; fi; \
+	src="$(2)"; \
+	if [ -n "$(filter app-zip,$(MAKECMDGOALS))" ]; then echo "Local driver is not for distribution" >&2; exit 1; fi; \
+	pin=c2df87e37ae192141fd55ccdd12d0df5e8e5a631dc4a37e37ef40b133ac63789; \
+	verified() { [ ! -L "$$1" ] && [ -f "$$1" ] && [ "$$(shasum -a 256 < "$$1")" = "$$pin  -" ]; }; \
+	verified "$$src" || { echo "Missing or invalid ISOTOPE_DRIVER: $$src" >&2; exit 1; }; \
+	if verified "$$dst"; then exit 0; fi; \
+	mkdir -p "$$dir"; tmp=$$(mktemp "$$dir/.winemac.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	cp "$$src" "$$tmp"; verified "$$tmp"; mv -f "$$tmp" "$$dst" )
+endef
+
+.PHONY: app-payload-driver
+app-payload-driver:
+	@$(call stage_app_driver,$(APP_PAYLOAD),$$ISOTOPE_DRIVER)
+
+app-payload: $(RUN_SCRIPT) $(TARGET) $(OVERLAY_SHIM) $(ICONMAKER) $(APPINFO) $(OWNLAUNCH) $(PLUGIN_HOST) app-payload-driver
 	@mkdir -p "$(APP_PAYLOAD)/signatures/macos.arm64"
 	@mkdir -p "$(APP_PAYLOAD)/bridge"
 	cp -f $(TARGET) "$(APP_PAYLOAD)/notproton.dylib"
 	cp -f $(OVERLAY_SHIM) "$(APP_PAYLOAD)/overlay-shim.dylib"
 	cp -f $(ICONMAKER) "$(APP_PAYLOAD)/iconmaker"
 	cp -f $(APPINFO) "$(APP_PAYLOAD)/appinfo"
-	cp -f dylib/feats/compat_run.sh "$(APP_PAYLOAD)/run"
+	cp -f $(OWNLAUNCH) "$(APP_PAYLOAD)/ownlaunch"
+	cp -f $(PLUGIN_HOST) "$(APP_PAYLOAD)/plugin-host.dylib"
+	cp -f $(RUN_SCRIPT) "$(APP_PAYLOAD)/run"
+	cp -f profiles/games.json "$(APP_PAYLOAD)/games.json"
 	cp -f signatures/macos.arm64/*.json "$(APP_PAYLOAD)/signatures/macos.arm64/"
 	@set -e; for spec in $(BRIDGE_FILES); do \
 		src="$${spec%%:*}"; dst="$(APP_PAYLOAD)/bridge/$${spec##*:}"; \
@@ -659,10 +738,7 @@ app-payload: $(TARGET) $(OVERLAY_SHIM) $(ICONMAKER) $(APPINFO)
 	@echo "==> Staged app payload in $(APP_PAYLOAD)"
 
 APP_BUNDLE  := $(OUT_DIR)/NotNotProton.app
-# The resource bundle is flat in recent toolchains and nested under Contents/Resources
-# in older ones, so the payload is found rather than assumed.
-APP_BUNDLE_PAYLOAD = $(shell find "$(CURDIR)/$(APP_BUNDLE)/Contents/Resources/NotProtonApp_NotProtonApp.bundle" \
-	-maxdepth 3 -type d -name payload 2>/dev/null | head -1)
+
 APP_ZIP     := $(OUT_DIR)/NotNotProton.zip
 APP_VERSION := $(shell sed -n 's/^\#define NOTPROTON_VERSION "\(.*\)"/\1/p' dylib/version.h)
 # String(localized:) reads .lproj tables, and SwiftPM copies the catalogue into the
@@ -722,8 +798,6 @@ app: app-payload $(ICON_ICNS)
 	cp "$$(swift build --package-path app -c release --show-bin-path)/NotProtonApp" \
 		"$(APP_BUNDLE)/Contents/MacOS/NotProtonApp"
 	@mkdir -p "$(APP_BUNDLE)/Contents/Frameworks"
-	ditto "$$(swift build --package-path app -c release --show-bin-path)/Sparkle.framework" \
-		"$(APP_BUNDLE)/Contents/Frameworks/Sparkle.framework"
 	install_name_tool -add_rpath @executable_path/../Frameworks \
 		"$(APP_BUNDLE)/Contents/MacOS/NotProtonApp"
 	xcrun vtool -set-build-version macos $(MIN_VER) "$$(xcrun --sdk macosx --show-sdk-version)" \
@@ -745,9 +819,14 @@ app: app-payload $(ICON_ICNS)
 	@if [ -f "$(ICON_CAR)" ]; then cp "$(ICON_CAR)" "$(APP_BUNDLE)/Contents/Resources/"; fi
 	cp LICENSE LICENSE.fonts LICENSE.lsteamclient LICENSE.steam-shim NOTICE THIRD_PARTY_NOTICES.md \
 		"$(APP_BUNDLE)/Contents/Resources/"
-	@missing=$$(cd "$(APP_PAYLOAD)" && find . -type f ! -name '.DS_Store' | sed 's|^\./||' \
+	# Locate the copied payload at runtime. SwiftPM can strip the pinned driver.
+	@set -eu; bundle="$(CURDIR)/$(APP_BUNDLE)/Contents/Resources/NotProtonApp_NotProtonApp.bundle"; \
+	payload="$$(find "$$bundle" -maxdepth 3 -type d -name payload)"; \
+	if [ ! -d "$$payload" ]; then echo "Missing or ambiguous payload in $$bundle" >&2; exit 1; fi; \
+	$(call stage_app_driver,$$payload,$(APP_PAYLOAD)/bridge/winemac-dxmt-11.18.so); \
+	missing=$$(cd "$(APP_PAYLOAD)" && find . -type f ! -name '.DS_Store' | sed 's|^\./||' \
 		| while read -r rel; do \
-			[ -s "$(APP_BUNDLE_PAYLOAD)/$$rel" ] || echo "$$rel"; \
+			[ -s "$$payload/$$rel" ] || echo "$$rel"; \
 		done); \
 	if [ -n "$$missing" ]; then \
 		echo "==> the bundle is missing staged payload, so the app would ship without it:" >&2; \

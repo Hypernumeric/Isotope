@@ -155,32 +155,180 @@ np_display=$(sed -n 's/.*"display_name"[[:space:]]*"\(.*\)".*/\1/p' \
   "$np_tool_dir/compatibilitytool.vdf" 2>/dev/null | head -1) || np_display=""
 [ -n "$np_display" ] || np_display="CrossOver build ${np_build:-unknown}"
 CX_ROOT="$np_support/runners/crossover-$np_build/CrossOver"
-np_dw_builtin=0
-if [ "${STEAM_COMPAT_DATA_PATH%/}" = "$HOME/Library/Application Support/Steam/steamapps/compatdata/816090" ] && [ "${NOTPROTON_DXMT:-0}" = 1 ] && [ "${NOTPROTON_DXVK:-0}" != 1 ] && [ "$np_build" = winehq-staging-11.18 ] && [ -x "$np_support/deathwing-dxmt-816090/CrossOver/lib/wine/x86_64-unix/wine" ]; then
-  CX_ROOT="$np_support/deathwing-dxmt-816090/CrossOver"
-  np_dw_builtin=1
-fi
-np_dow4_builtin=0
-if [ "${STEAM_COMPAT_DATA_PATH%/}" = "$HOME/Library/Application Support/Steam/steamapps/compatdata/2272360" ] && [ "${NOTPROTON_DXMT:-0}" = 1 ] && [ "${NOTPROTON_DXVK:-0}" = 0 ] && [ "$np_build" = winehq-staging-11.18 ] && [ -x "$np_support/dow4-dxmt-2272360/CrossOver/lib/wine/x86_64-unix/wine" ]; then
-  CX_ROOT="$np_support/dow4-dxmt-2272360/CrossOver"
-  np_dow4_builtin=1
-fi
-export CX_ROOT
-# CrossOver initializes Rosetta's Windows thread-state support even without D3DMetal.
-if [ -f "$CX_ROOT/lib64/apple_gptk/external/libd3dshared.dylib" ]; then
-  export CX_APPLEGPTK_LIBD3DSHARED_PATH="$CX_ROOT/lib64/apple_gptk/external/libd3dshared.dylib"
-fi
+np_profile_id=-
+np_profile_audio=-
+np_valid_dxmt_variant() (
+  for dir in "$np_support" variants "$np_build" dxmt-v0.80 CrossOver lib wine; do
+    [ ! -L "$dir" ] && cd "$dir" || return 1
+  done
+  bridge="$np_support/bridge"
+  [ ! -L "$bridge" ] && [ -d "$bridge" ] || return 1
+  for dir in x86_64-unix x86_64-windows i386-windows; do
+    [ ! -L "$dir" ] && [ -d "$dir" ] || return 1
+    [ ! -L "$bridge/$dir" ] && [ -d "$bridge/$dir" ] || return 1
+  done
+  for file in x86_64-unix/lsteamclient.so x86_64-windows/lsteamclient.dll i386-windows/lsteamclient.dll; do
+    [ ! -L "$file" ] && [ -f "$file" ] || return 1
+    [ ! -L "$bridge/$file" ] && [ -f "$bridge/$file" ] || return 1
+    /usr/bin/cmp -s "$bridge/$file" "$file" || return 1
+  done
+  for file in x86_64-unix/wine x86_64-windows/ntdll.dll i386-windows/ntdll.dll \
+    x86_64-unix/winemac.so x86_64-unix/winemetal.so x86_64-windows/d3d10core.dll x86_64-windows/d3d11.dll \
+    x86_64-windows/dxgi.dll x86_64-windows/winemetal.dll; do
+    [ ! -L "$file" ] && [ -f "$file" ] || return 1
+  done
+  [ -x x86_64-unix/wine ] || return 1
+  # SupportedRunners' patched 11.18 ntdlls and DXMTVariant.v080, never the installed tree.
+  /usr/bin/shasum -a 256 -c - >/dev/null <<'NP_DXMT_SHA256'
+b6eb0b5ba4d489542a0e34b836e761a7843f60f22455b211a58696f3a55ee51a  x86_64-windows/ntdll.dll
+bc4dc54e969022a895cc4702b8e6c3a86b6e795c09d97bf7841b07b52b2965d5  i386-windows/ntdll.dll
+833d26971abc8661efc8b5cc18548c70ce8e482e4ea4b1d3f69a367612264d26  x86_64-windows/d3d10core.dll
+7ca382af0eb32d8a432f6efb14d594fefb45673663be1f7e6682254bff885c47  x86_64-windows/d3d11.dll
+fc58aae0aba511a1ec4d2417e5bba6adb888bb14315d0f59cccdfd27f670d544  x86_64-windows/dxgi.dll
+514245d533c750599614311a792c45ed600aef52948571d98c0fc70fd3df16e0  x86_64-windows/winemetal.dll
+3d50d7f39c64778c71d0af2fce1cde818d09ffbce7c4f7b8ae24ae1df567c0ca  x86_64-unix/winemetal.so
+c2df87e37ae192141fd55ccdd12d0df5e8e5a631dc4a37e37ef40b133ac63789  x86_64-unix/winemac.so
+NP_DXMT_SHA256
+)
+np_select_dxmt() {
+  if np_valid_dxmt_variant 2>/dev/null; then
+    CX_ROOT="$np_support/variants/$np_build/dxmt-v0.80/CrossOver"
+  elif [ "$1" != - ] && [ -x "$np_support/$1/CrossOver/lib/wine/x86_64-unix/wine" ]; then
+    CX_ROOT="$np_support/$1/CrossOver"
+  else
+    return 1
+  fi
+  np_wine_paths
+}
+# The installed launcher is immutable. Only absence inherits packaged routes.
+np_profile_rows() {
+  /usr/bin/perl -MFcntl=:DEFAULT -MErrno=ENOENT -e '
+    use strict;
+    my @defaults = <STDIN>;
+    my $dir = shift;
+    my $path = "$dir/active.tsv";
+    for my $item ($dir, $path) {
+      unless (lstat $item) {
+        exit 1 unless $! == ENOENT;
+        print @defaults;
+        exit 0;
+      }
+      exit 1 if -l _;
+    }
+    exit 1 unless -f _;
+    sysopen(my $fh, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 1;
+    exit 1 unless -f $fh;
+    my %legacy;
+    for (@defaults) { chomp; my @v = split /\t/; $legacy{$v[0]} = $v[3] if @v == 5 }
+    my @rows;
+    my $last = 0;
+    $! = 0;
+    while (my $line = <$fh>) {
+      chomp $line;
+      my @v = split /\t/, $line, -1;
+      exit 1 unless @v == 5;
+      my ($id, $runner, $opt, $fallback, $audio) = @v;
+      exit 1 unless $id =~ /\A[1-9][0-9]{0,9}\z/ && $id <= 4294967295 && $id > $last;
+      $last = $id;
+      exit 1 unless $runner eq "winehq-staging-11.18";
+      exit 1 unless $opt eq "dxmt" || $opt eq "dxvk" || $opt eq "-";
+      exit 1 unless $fallback eq "-" || ($opt eq "dxmt" && $fallback eq ($legacy{$id} // "-"));
+      exit 1 unless $audio eq "-" || ($opt eq "dxmt" && $audio eq "xaudio2_7:native-then-builtin");
+      push @rows, "$line\n";
+    }
+    exit 1 if $!;
+    close $fh or exit 1;
+    print @rows;
+  ' "$np_support/profiles" <<'NP_PROFILE_ROWS'
+# ISOTOPE_PROFILE_ROWS
+NP_PROFILE_ROWS
+}
+# Profiles supply exceptions, not an allowlist. Only the official WineHQ tool
+# may opt an unprofiled Steam game into the verified shared runtime.
+np_shared_dxmt=0
+np_graphics_note=
+np_route_graphics() {
+  [ "${NOTPROTON_DXVK:-0}" = 0 ] || return 0
+  np_official_play=0
+  if [ "${np_tool_dir##*/}" = isotope-proton ] && [ "$np_build" = winehq-staging-11.18 ] &&
+     [ "$np_flavor" = rosetta ]; then
+    if [ "$verb" = waitforexitandrun ]; then np_official_play=1; fi
+  elif [ "${NOTPROTON_DXMT-}" != 1 ]; then
+    return 0
+  fi
+  # Do not compete with a custom graphics DLL override.
+  if [ -n "${WINEDLLOVERRIDES-}" ] && printf '%s\n' "$WINEDLLOVERRIDES" |
+      LC_ALL=C grep -Eiq '(^|[;,[:space:]])\*?(d3d10core|d3d11|dxgi|winemetal)(\.dll)?[[:space:]]*[,=]'; then
+    return 0
+  fi
+  np_path=${STEAM_COMPAT_DATA_PATH%/}
+  np_app=${np_path##*/}
+  case "$np_app" in ''|0*|*[!0-9]*) return 0 ;; esac
+  [ "${#np_app}" -le 10 ] && [ "$np_app" -le 4294967295 ] || return 0
+  case "$np_path" in /*/steamapps/compatdata/"$np_app") ;; *) return 0 ;; esac
+  for np_claim in "${STEAM_COMPAT_APP_ID-}" "${SteamAppId-}"; do
+    case "$np_claim" in ''|0|"$np_app") ;; *) return 0 ;; esac
+  done
 
-wine_unix="$CX_ROOT/lib/wine/aarch64-unix"
-WINELOADER="$wine_unix/wine.app/Contents/MacOS/wine"
-WINESERVER="$CX_ROOT/bin/wineserver-arm64"
-if [ "$np_flavor" = rosetta ] || [ ! -x "$WINELOADER" ] || [ ! -x "$WINESERVER" ]; then
-  wine_unix="$CX_ROOT/lib/wine/x86_64-unix"
-  WINELOADER="$wine_unix/wine"
-  WINESERVER="$CX_ROOT/bin/wineserver"
-  [ -x "$WINESERVER" ] || WINESERVER="$CX_ROOT/bin/wineserver-x86"
-fi
-export WINELOADER WINESERVER
+  # Bad routing data must not turn into an empty (valid) exception list.
+  if ! np_rows=$(np_profile_rows); then
+    np_graphics_note='invalid or unreadable profile table; automatic routing skipped'
+    return 0
+  fi
+  np_choice=auto
+  while IFS="$(printf '\t')" read -r np_id np_runner np_opt np_fallback np_audio; do
+    [ "$np_id" = "$np_app" ] || continue
+    [ "$np_build" = "$np_runner" ] || return 0
+    np_choice=$np_opt
+    break
+  done <<NP_SELECTED_ROWS
+$np_rows
+NP_SELECTED_ROWS
+
+  # An explicit DXMT switch outranks a saved backend or profile. A row with
+  # no optimization is a deliberate opt-out, unlike a game with no row.
+  if [ "${NOTPROTON_DXMT-}" != 1 ]; then
+    case "$np_choice" in
+      -) return 0 ;;
+      dxvk)
+        if [ "$np_official_play" = 1 ] && [ -z "${NOTPROTON_DXVK+x}" ] &&
+           [ "${CX_GRAPHICS_BACKEND:-dxvk}" = dxvk ]; then
+          export NOTPROTON_DXVK=1
+        fi
+        return 0 ;;
+    esac
+    [ -z "${NOTPROTON_DXMT+x}" ] && [ "${CX_GRAPHICS_BACKEND:-dxmt}" = dxmt ] || return 0
+  fi
+  # A legacy fallback is scoped to its exact game, never the general path.
+  if [ "$np_choice" != dxmt ]; then
+    [ "$np_official_play" = 1 ] || return 0
+    np_fallback=-
+  fi
+  if ! np_select_dxmt "$np_fallback"; then
+    np_graphics_note='shared DXMT unavailable; using stock runner'
+  elif [ "$np_choice" = dxmt ]; then
+    export NOTPROTON_DXMT=1
+    np_profile_id=$np_app
+    np_profile_audio=$np_audio
+  else
+    np_shared_dxmt=1
+  fi
+}
+
+# Read the saved settings for the selected runner architecture before choosing
+# graphics. If the root changes, resolve every loader path from that same root.
+np_wine_paths() {
+  wine_unix="$CX_ROOT/lib/wine/aarch64-unix"
+  WINELOADER="$wine_unix/wine.app/Contents/MacOS/wine"
+  WINESERVER="$CX_ROOT/bin/wineserver-arm64"
+  if [ "$np_flavor" = rosetta ] || [ ! -x "$WINELOADER" ] || [ ! -x "$WINESERVER" ]; then
+    wine_unix="$CX_ROOT/lib/wine/x86_64-unix"
+    WINELOADER="$wine_unix/wine"
+    WINESERVER="$CX_ROOT/bin/wineserver"
+    [ -x "$WINESERVER" ] || WINESERVER="$CX_ROOT/bin/wineserver-x86"
+  fi
+}
+np_wine_paths
 
 np_from_defaults() {
   case " $np_defaulted " in *" $1="*) return 0 ;; esac
@@ -246,6 +394,15 @@ else
   if np_from_defaults ROSETTA_ADVERTISE_AVX; then avx_from=${np_defaults_file##*/}; fi
   export ROSETTA_ADVERTISE_AVX="${ROSETTA_ADVERTISE_AVX:-1}"
 fi
+
+np_route_graphics
+export CX_ROOT
+# CrossOver initializes Rosetta's Windows thread-state support even without D3DMetal.
+if [ -f "$CX_ROOT/lib64/apple_gptk/external/libd3dshared.dylib" ]; then
+  export CX_APPLEGPTK_LIBD3DSHARED_PATH="$CX_ROOT/lib64/apple_gptk/external/libd3dshared.dylib"
+fi
+
+export WINELOADER WINESERVER
 
 # Keeps Wine from inheriting the prefix and template locks (fd 8 and 9).
 without_lock_fds() {
@@ -388,17 +545,27 @@ alert_safe() {
   printf '%s' "$1" | tr -d '"\\'
 }
 
-# The log path reaches AppleScript as an argument, so a quote in it cannot end a string.
+# Profile prompts take paths as arguments, never as AppleScript source.
+np_profile_dialog() {
+  [ "$verb" != run ] || return 1
+  osascript - "$@" <<'PROFILE_DIALOG'
+on run argv
+  if (item 1 of argv) is "rebuild" then
+    set answer to display alert "Prefix rebuild failed!" message ("Check notproton-run.log at " & (item 2 of argv) & ".") as critical buttons {"Open Log", "OK"} default button "OK"
+  else if (item 1 of argv) is "cloud" then
+    set detail to (item 3 of argv) & return & return & "Both copies will be backed up before any changes are made. Your selection may be synced to Steam Cloud."
+    set answer to display dialog detail with title "Which copy would you like to keep?" buttons {"Cancel", "Cloud copy", "Local copy"} default button "Cancel" cancel button "Cancel" with icon caution
+  else
+    return "Cancel"
+  end if
+  return button returned of answer
+end run
+PROFILE_DIALOG
+}
 show_rebuild_failure() {
   [ "$verb" != run ] || return 0
   exec 8>&- 9>&-
-  answer=$(osascript - "$log" <<'APPLESCRIPT'
-on run argv
-  set answer to display alert "Prefix rebuild failed!" message ("Check notproton-run.log at " & (item 1 of argv) & ".") as critical buttons {"Open Log", "OK"} default button "OK"
-  return button returned of answer
-end run
-APPLESCRIPT
-  ) || answer=""
+  answer=$(np_profile_dialog rebuild "$log") || answer=""
   [ "$answer" != "Open Log" ] || { [ -f "$log" ] && [ ! -L "$log" ] && open -t "$log" >/dev/null 2>&1; } || true
 }
 
@@ -1583,6 +1750,13 @@ place_bridge_file() {
   cp -c -fp "$origin" "$2" 2>/dev/null || cp -fp "$bridge_src/$1" "$2" 2>> "$log"
 }
 if [ -d "$bridge_src" ] && [ -n "$WINEPREFIX" ]; then
+  # Only the steam.exe shim needs the native client; runinprefix uses Wine directly.
+  export STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS}"
+  native_client="$STEAM_COMPAT_CLIENT_INSTALL_PATH/steamclient.dylib"
+  if [ "$verb" != runinprefix ] && { [ ! -f "$native_client" ] || [ ! -r "$native_client" ]; }; then
+    printf 'Missing or unreadable Steam client: %s. Set STEAM_COMPAT_CLIENT_INSTALL_PATH to the native Steam directory containing steamclient.dylib.\n' "$native_client" >> "$log" 2>&1 || true
+    exit 1
+  fi
   stage_step="bridge staging"
   mkdir -p "$prefix_steam"
   bridge_cache=""
@@ -1643,11 +1817,6 @@ if [ -d "$bridge_src" ] && [ -n "$WINEPREFIX" ]; then
   # If the same DLL appears twice in WINEDLLOVERRIDES, the last entry wins.
   vc_overrides=$(native_vc_runtime)
   export WINEDLLOVERRIDES="${vc_overrides}${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}steamclient=n;steamclient64=n;lsteamclient=b"
-  native_client="$STEAM_COMPAT_CLIENT_INSTALL_PATH"
-  if [ -z "$native_client" ]; then
-    native_client="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS"
-    export STEAM_COMPAT_CLIENT_INSTALL_PATH="$native_client"
-  fi
   install_legacycompat
   link_legacy_steam_dll
   echo "=== bridge staged into $prefix_steam ===" >> "$log" 2>&1 || true
@@ -1689,6 +1858,236 @@ if [ "$foreground" = 0 ]; then
   exit $status
 fi
 
+# Steam downloads before Play and scans steamuser again after this launcher exits.
+# Only reconcile declared AutoCloud files, never whole profiles or Remote Storage.
+np_cloud_sync() {
+  NP_CLOUD_TITLE="${game_name:-Steam Game}" /usr/bin/perl - "$client_root" "$WINEPREFIX" "$app_id" "$@" 2>>"$log" <<'CLOUD_SYNC'
+use strict;
+use warnings;
+use Digest::SHA qw(sha256_hex);
+use POSIX ();
+use Fcntl qw(:DEFAULT :mode);
+use File::Basename qw(dirname);
+use File::Temp qw(tempdir tempfile);
+use File::Copy qw(copy);
+umask 0077;
+my ($steam,$prefix,$app,$phase,$token,$answers)=@ARGV;
+my $finish=$phase eq 'finish';
+die "Invalid cloud phase\n" unless $finish || $phase eq 'prepare';
+sub unavailable {
+    die "Cloud context changed during review or play\n" if defined $token;
+    exit 0;
+}
+unavailable() unless $steam && $app =~ /\A[1-9][0-9]*\z/ && $prefix =~ m{/steamapps/compatdata/\Q$app\E/pfx\z};
+sub folder {
+    my ($path,$create)=@_;
+    die "Unsafe cloud path\n" unless $path =~ m{^/} && $path !~ m{/(?:\.|\.\.)(?:/|$)|//};
+    my $dir='';
+    for my $part (split m{/},substr($path,1)) {
+        $dir.="/$part";
+        unless (lstat $dir) {
+            die "Cloud directory unreadable\n" unless $!{ENOENT};
+            return 0 unless $create;
+            mkdir $dir,0700 or die "Cannot create cloud directory\n";
+            lstat $dir or die;
+        }
+        die "Linked or invalid cloud directory: $dir\n" unless -d _ && !-l _;
+    }
+    return 1;
+}
+sub fingerprint {
+    my ($path,$alg)=@_;
+    return '-' unless folder(dirname($path),0);
+    my @st=lstat $path;
+    if (!@st) { return '-' if $!{ENOENT}; die "Unreadable cloud path\n"; }
+    die "Unsafe cloud file: $path\n" unless S_ISREG($st[2]) && $st[3]==1 && $st[4]==$<;
+    sysopen my $fh,$path,O_RDONLY|O_NOFOLLOW or die "Cannot open save\n";
+    return Digest::SHA->new($alg||256)->addfile($fh)->hexdigest;
+}
+sub text {
+    my ($path)=@_;
+    die "Invalid cloud metadata\n" if fingerprint($path) eq '-' || -s $path > 16777216;
+    die "Cloud metadata empty\n" unless -s $path;
+    open my $fh,'<',$path or die; local $/; return scalar <$fh>;
+}
+unavailable() unless -d "$steam/userdata" && -f "$steam/config/loginusers.vdf";
+my $user=$ENV{SteamUser} // '';
+my $login=text("$steam/config/loginusers.vdf");
+my @accounts;
+while ($login =~ /^\s*"(\d{17})"\s*\{([^{}]*)\}/mg) {
+    my ($id,$data)=($1,$2);
+    push @accounts,$id-76561197960265728 if length($user) && $data =~ /^\s*"AccountName"\s+"\Q$user\E"\s*$/mi;
+}
+unless (@accounts==1 && $accounts[0]>0 && $accounts[0]<=4294967295) {
+    warn "AutoCloud: no unique signed-in account; skipped\n"; unavailable();
+}
+my $base="$steam/userdata/$accounts[0]/$app";
+my $meta="$base/remotecache.vdf";
+unavailable() if fingerprint($meta) eq '-';
+my $vdf=text($meta);
+die "Cloud app mismatch\n" unless $vdf =~ /\A\s*"\Q$app\E"\s*\{/;
+my $who=getpwuid($<);
+exit 0 if $who eq 'steamuser';
+die "Invalid Wine user\n" unless $who =~ /\A[\w.-]+\z/ && $who !~ /^\./;
+my $users="$prefix/drive_c/users";
+my %dirs=(WinMyDocuments=>'Documents',WinAppDataLocal=>'AppData/Local',
+          WinAppDataRoaming=>'AppData/Roaming',WinAppDataLocalLow=>'AppData/LocalLow',WinSavedGames=>'Saved Games');
+my %roots=(2=>'WinMyDocuments',3=>'WinAppDataLocal',4=>'WinAppDataRoaming',9=>'WinSavedGames',12=>'WinAppDataLocalLow');
+my $reg=text("$prefix/user.reg");
+# Steam AutoCloud follows the client library even when the test tool redirects Wine.
+# Only the split profile opts in. Never accept an arbitrary destination from launch options.
+my $split=($ENV{ISOTOPE_CLOUD_LAYOUT}//'') eq 'split';
+my $cloud_users=$split ? "$steam/steamapps/compatdata/$app/pfx/drive_c/users" : $users;
+my $context=sha256_hex($base,$prefix,$cloud_users,$vdf);
+my (@rows,%seen);
+while ($vdf =~ /^\s*"([^"\r\n]+)"\s*\{([^{}]*)\}/mg) {
+    my ($rel,$block)=($1,$2);
+    my %fields;
+    while ($block =~ /^\s*"(\w+)"\s+"([^"\r\n]*)"\s*$/mg) {
+        die "Duplicate cloud field\n" if exists $fields{$1}; $fields{$1}=$2;
+    }
+    next unless defined $fields{root} && $fields{root} ne '0';
+    next unless ($fields{syncstate}//'') eq '1' && ($fields{persiststate}//'') eq '0';
+    die "Unsafe cloud relative path\n" if $rel =~ m{(?:^|/)(?:\.{1,2}|)(?:/|$)|[:\\\x00-\x1f\x7f]} || length($rel)>1024;
+    my $root=$roots{$fields{root}};
+    unless ($root) { warn "Unsupported cloud root $fields{root}; skipped\n"; next; }
+    die "Invalid cloud checksum metadata\n" unless ($fields{sha}//'') =~ /\A[a-f0-9]{40}\z/ && ($fields{size}//'') =~ /\A[0-9]+\z/;
+    my $sub=$dirs{$root};
+    my $win="C:/users/$who/$sub"; $win =~ s{/}{\\\\}g;
+    unless (index(lc($reg),lc('="'.$win.'"'))>=0) { warn "No verified Wine root $root; skipped\n"; next; }
+    die "Duplicate cloud target\n" if $seen{lc "$sub/$rel"}++;
+    my ($s,$w,$ac)=("$cloud_users/steamuser/$sub/$rel","$users/$who/$sub/$rel","$base/ac/$root/$rel");
+    for my $file ($s,$w) {
+        my $marker=dirname($file).'/steam_autocloud.vdf';
+        if (fingerprint($marker) eq '-') {
+            die "Missing Steam account marker in split profile\n" if $split && $file eq $s;
+            next;
+        }
+        my @owners=text($marker) =~ /"accountid"\s+"(\d+)"/ig;
+        die "Steam save account mismatch\n" unless @owners==1 && $owners[0] eq $accounts[0];
+    }
+    my ($sh,$wh)=(fingerprint($s),fingerprint($w));
+    die "Missing tracked Steam file in split profile\n" if $split && $sh eq '-';
+    my $source=$s;
+    # A missing Steam file plus unverified local progress is not an empty slot.
+    if (!$finish && $sh eq '-' && $wh ne '-' && fingerprint($ac) eq '-') {
+        die "Missing Steam copy and divergent local save; review required\n" unless fingerprint($w,1) eq $fields{sha};
+    }
+    if (!$finish && $sh eq '-' && fingerprint($ac) ne '-') {
+        die "Steam backup checksum mismatch\n" unless fingerprint($ac,1) eq ($fields{sha}//'') && -s $ac == $fields{size};
+        $source=$ac;
+    }
+    my $ch=fingerprint($source);
+    my $detail='';
+    if (!$finish && $ch ne '-' && $wh ne '-' && $ch ne $wh) {
+        my $kind=$rel =~ m{(?:^|/)Input\.ini$}i ? 'Control Settings'
+                : $rel =~ /\.sav$/i ? 'Game Progress' : 'Game File';
+        my @local=stat $w or die "Cannot inspect local copy\n";
+        my @cloud=stat $source or die "Cannot inspect Steam copy\n";
+        my $title=$ENV{NP_CLOUD_TITLE}; $title =~ s/[\x00-\x1f\x7f]/ /g;
+        my $name=File::Basename::basename($rel);
+        my $what=$kind eq 'Control Settings' ? 'settings differ from your Steam Cloud settings'
+               : $kind eq 'Game Progress' ? 'save differs from your Steam Cloud save'
+               : 'file differs from your Steam Cloud file';
+        my $cloud_label=fingerprint($source,1) eq $fields{sha} ? 'Last synced with Steam Cloud' : 'Steam sync folder (sync not verified)';
+        # UTF-8 separators expressed as bytes for the ASCII launcher embedder.
+        my $dot=" \xc2\xb7 "; my $dash=" \xe2\x80\x94 ";
+        $detail="$title\n$kind$dot$name\n\nYour local $what. Choose which version you want to use.";
+        for my $entry (['Local',$local[9],$local[7],$cloud[9]],['Cloud',$cloud[9],$cloud[7],$local[9]]) {
+            my ($label,$time,$bytes,$other)=@$entry;
+            my $date=POSIX::strftime('%Y-%m-%d %H:%M:%S %Z',localtime($time));
+            my $size=$bytes==1 ? '1 byte' : "$bytes bytes";
+            for my $unit (['GB',1e9],['MB',1e6],['KB',1e3]) {
+                next if $bytes<$unit->[1];
+                $size=sprintf('%.1f %s',$bytes/$unit->[1],$unit->[0]); last;
+            }
+            my $where=$label eq 'Local' ? 'Saved on this Mac' : $cloud_label;
+            $detail.="\n\n$label copy$dash$where\n$date$dot$size".($time>$other ? $dot.'Newer' : '');
+        }
+    }
+    push @rows,[$rel,$s,$w,$source,$sh,$wh,$ch,$detail];
+}
+unavailable() unless @rows;
+sub signature { return sha256_hex($context,map { fingerprint($_->[1]) } @rows); }
+my $review=sha256_hex($context,map { join("\0",@$_) } @rows);
+my @changes;
+my $choices='';
+if ($finish) { die "Cloud changed during play; preserving both copies\n" unless signature() eq $token; }
+else { die "Cloud review changed\n" if defined($token) && $token ne $review; }
+for my $row (@rows) {
+    my ($rel,$s,$w,$source,$sh,$wh,$ch)=@$row;
+    my ($winner,$hash)=($source,$ch);
+    if ($finish || $ch eq '-') { ($winner,$hash)=($w,$wh); }
+    elsif ($ch ne $wh && $wh ne '-') {
+        if (!defined($answers) || length($answers)==length($choices)) {
+            print "review:$review:$row->[7]\n";exit 0;
+        }
+        my $choice=substr($answers,length($choices),1);die unless $choice =~ /^[sw]$/;
+        $choices.=$choice;
+        ($winner,$hash)=($w,$wh) if $choice eq 'w';
+    }
+    next if $hash eq '-'; # never turn absence into a deletion
+    push @changes,[$winner,$hash,$s,$sh] unless $hash eq $sh;
+    push @changes,[$winner,$hash,$w,$wh] unless $hash eq $wh;
+}
+die "Invalid cloud review\n" if defined($answers) && $answers ne $choices;
+if (@changes) {
+    my $store=dirname($prefix).'/isotope-save-backups';folder($store,1);
+    my $backup=tempdir('sync-XXXXXXXX',DIR=>$store,CLEANUP=>0);
+    my @staged;
+    for my $op (@changes) {
+        my ($src,$hash,$dst,$old)=@$op;
+        for my $pair ([$src,$hash],[$dst,$old]) {
+            my ($file,$expected)=@$pair;next if $expected eq '-';
+            my $save=$backup.($file =~ m{^\Q$users\E/} ? substr($file,length($users)) : $file =~ m{^\Q$cloud_users\E/} ? substr($file,length($cloud_users)) : '/cache'.substr($file,length($base)));
+            folder(dirname($save),1);
+            die "Source changed\n" unless fingerprint($file) eq $expected;
+            copy($file,$save) or die "Backup failed\n" unless -e $save;
+            die "Backup verification failed\n" unless fingerprint($save) eq $expected;
+        }
+        folder(dirname($dst),1);
+        my ($fh,$tmp)=tempfile('.isotope-XXXXXXXX',DIR=>dirname($dst),UNLINK=>1);
+        copy($src,$fh) or die;close $fh or die;
+        die "Stage verification failed\n" unless fingerprint($tmp) eq $hash;
+        push @staged,[$tmp,$dst,$old,$hash];
+    }
+    die "Steam cache changed\n" unless text($meta) eq $vdf;
+    for my $row (@rows) {
+        die "Save changed during review\n" unless fingerprint($row->[1]) eq $row->[4] && fingerprint($row->[2]) eq $row->[5] && fingerprint($row->[3]) eq $row->[6];
+    }
+    for my $op (@staged) {
+        my ($tmp,$dst,$old,$hash)=@$op;
+        die "Save changed before publish\n" unless fingerprint($dst) eq $old;
+        if ($old eq '-') { link($tmp,$dst) or die;unlink($tmp) or die; }
+        else { rename($tmp,$dst) or die; }
+        die "Published save mismatch\n" unless fingerprint($dst) eq $hash;
+    }
+    warn "AutoCloud: verified ".scalar(@changes)." copies; backup: $backup\n";
+}
+print signature() unless $finish;
+CLOUD_SYNC
+} # end cloud sync
+np_cloud_decision() {
+  [ "$verb" = waitforexitandrun ] || return 1
+  np_profile_dialog cloud "$app_id" "$1"
+}
+np_cloud_prepare() {
+  cloud_snapshot=$(np_cloud_sync prepare) || return 1
+  cloud_choices=''
+  while [ "${cloud_snapshot%%:*}" = review ]; do
+    details=${cloud_snapshot#review:}
+    review_id=${details%%:*}
+    choice=$(np_cloud_decision "${details#*:}") || return 2
+    case "$choice" in
+      'Cloud copy') cloud_choices=${cloud_choices}s ;;
+      'Local copy') cloud_choices=${cloud_choices}w ;;
+      *) return 2 ;;
+    esac
+    cloud_snapshot=$(np_cloud_sync prepare "$review_id" "$cloud_choices") || return 1
+  done
+} # end cloud prepare
+
+
 # Fixes CrossOver window focus issues
 steam_root="$(dirname "$(dirname "$(dirname "$STEAM_COMPAT_DATA_PATH")")")"
 manifest="$steam_root/steamapps/appmanifest_$app_id.acf"
@@ -1701,6 +2100,11 @@ if [ -z "$game_name" ] && [ -f "$manifest" ]; then
 fi
 [ -z "$game_name" ] && game_name=$(basename "$STEAM_COMPAT_INSTALL_PATH")
 [ -z "$game_name" ] && game_name="Steam Game"
+np_cloud_prepare || {
+  [ "$?" != 2 ] || exit 1
+  show_alert "Save check stopped the launch" "Isotope could not verify the Steam and Wine save paths. Check notproton-run.log before retrying."
+  exit 1
+}
 # shellcheck disable=SC1003 # the pair deletes a literal backslash, not a quote
 bundle_name=$(printf '%s' "$game_name" | tr -d '/:"`$\\')
 bundle_name=${bundle_name#"${bundle_name%%[!.]*}"}
@@ -1761,7 +2165,9 @@ for f in "$wine_unix"/*; do
   esac
   ln -sfn "$f" "$loader_macos/$base"
 done
-ln "$WINELOADER" "$loader_macos/wine" 2>/dev/null || cp "$WINELOADER" "$loader_macos/wine"
+# A shared inode can resolve back to the runner outside the game bundle
+# when a helper opens that path. Keep a separate executable per game.
+cp "$WINELOADER" "$loader_macos/wine" || exit 1
 if [ -x "$loader_macos/wine" ]; then
   WINELOADER="$loader_app/Contents/MacOS/wine"
   echo "loader staged in bundle for game mode" >> "$log" 2>&1 || true
@@ -1904,7 +2310,17 @@ if [ -n "\$NOTPROTON_FEATURE_DYLIBS" ]; then
   export DYLD_INSERT_LIBRARIES="\${DYLD_INSERT_LIBRARIES:+\$DYLD_INSERT_LIBRARIES:}\$NOTPROTON_FEATURE_DYLIBS"
 fi
 [ -n "\$NOTPROTON_GAME_CWD" ] && cd "\$NOTPROTON_GAME_CWD"
-"\$WINELOADER" "\$@"
+# CrossArch needs 4K pages. Keep the Game Mode parent alive to drain the logger.
+ownlaunch="\$HOME/Library/Application Support/notproton/ownlaunch"
+if [ "$(if [ "${wine_unix:-}" = "${CX_ROOT:-}/lib/wine/aarch64-unix" ] &&
+           [ -d "${CX_ROOT:-}/lib/apple_crossarchitecture" ] &&
+           [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ] 2>/dev/null; then echo 1; fi)" = 1 ] && [ -x "\$ownlaunch" ]; then
+  set -- NOTPROTON_4K_PAGES=1 NOTPROTON_NO_DISCLAIM=1 \
+    \${DYLD_INSERT_LIBRARIES:+"DYLD_INSERT_LIBRARIES=\$DYLD_INSERT_LIBRARIES"} "\$WINELOADER" "\$@"
+  (unset DYLD_INSERT_LIBRARIES; exec "\$ownlaunch" "\$@")
+else
+  "\$WINELOADER" "\$@"
+fi
 game_status=\$?
 
 # Close the pipe's write descriptors and let the logger drain
@@ -1933,6 +2349,7 @@ install_bundle() (
   same=""
   for b in "$loader_root"/*.app; do
     if [ "$b" = "$loader_app" ] && [ -d "$b" ] && [ ! -L "$b" ] &&
+       { [ ! -f "$b/Contents/MacOS/wine" ] || [ "$(stat -f %l "$b/Contents/MacOS/wine")" = 1 ]; } &&
        [ "$(bundle_listing "$b")" = "$(bundle_listing "$loader_stage")" ]; then
       same=1
     fi
@@ -2036,90 +2453,398 @@ np_feat_file_of() {
   done
   return 0
 }
-# webpatch.c skips files with overlong lines or values, so they're skipped here too.
-np_feat_too_long() {
-  LC_ALL=C awk 'length($0) >= 2047 { f = 1 } END { exit !f }' "$1" && return 0
-  for np_feat_spec in key:192:1 label:192:1 description:512:1 section:32:1 on:32:1 \
-                      off:32:1 depends:192:1 requires:192:4; do
-    np_feat_max=${np_feat_spec#*:}
-    np_feat_field "$1" "${np_feat_spec%%:*}" | head -n "${np_feat_spec##*:}" |
-      LC_ALL=C awk -v m="${np_feat_max%:*}" 'length($0) >= m { f = 1 } END { exit !f }' &&
-      return 0
-  done
-  return 1
-}
 np_feat_switched() {
+  if [ "$1" = NOTPROTON_DXMT ]; then
+    [ "${np_shared_dxmt:-0}" != 1 ] || return 1
+    if [ "${NOTPROTON_DXMT:-0}" = 1 ] && [ "${NOTPROTON_DXVK:-0}" = 1 ]; then return 1; fi
+  fi
   eval "np_feat_sv=\${$1-}"
+  [ -n "$np_feat_sv" ] || return 1
   np_feat_son=$(np_feat_first "$2" on)
   # shellcheck disable=SC2154 # eval assigns np_feat_sv above
   [ "$np_feat_sv" = "${np_feat_son:-1}" ]
 }
-# Same rules as the panel.
+[ -z "${np_graphics_note-}" ] || np_feat_log "Isotope: $np_graphics_note"
+np_builtin_overrides='d3d10core,d3d11,dxgi,winemetal=b'
+np_feat_backend=${CX_GRAPHICS_BACKEND:-auto}
+[ "${np_shared_dxmt:-0}" != 1 ] || np_feat_backend=dxmt
+case "${NOTPROTON_DXVK:-0}:${NOTPROTON_DXMT:-0}" in
+  1:*) np_feat_backend=dxvk ;;
+  0:1) np_feat_backend=dxmt ;;
+esac
+np_feat_for_backend() {
+  np_feat_allowed=$(np_feat_first "$1" graphics_backends | tr '[:space:]' ' ')
+  case "$np_feat_allowed" in
+    '') return 0 ;;
+  esac
+  case " $np_feat_allowed " in
+    *" $np_feat_backend "*) return 0 ;;
+  esac
+  return 1
+}
 np_feat_active() {
   [ "$2" -le 32 ] || return 1
   np_feat_af=$(np_feat_file_of "$1")
   [ -n "$np_feat_af" ] || return 1
   np_feat_switched "$1" "$np_feat_af" || return 1
+  if ! np_feat_for_backend "$np_feat_af"; then
+    [ "$2" != 0 ] || np_feat_log "$1 is on but is skipped as it isn't for the $np_feat_backend graphics backend"
+    return 1
+  fi
   np_feat_installed "$np_feat_af" || return 1
   np_feat_adep=$(np_feat_first "$np_feat_af" depends)
   [ -z "$np_feat_adep" ] || np_feat_active "$np_feat_adep" $(($2 + 1))
 }
 
-np_feat_list=""
-np_feat_count=0
-# Same order as webpatch.c.
-np_feat_files=$(printf '%s\n' "$np_feat_dir"/*.conf | LC_ALL=C sort)
-while IFS= read -r np_feat_file; do
-  case "$np_feat_file" in
-    ("$np_feat_dir"/*.conf) ;;
-    (*) continue ;;
-  esac
-  [ -f "$np_feat_file" ] && [ -r "$np_feat_file" ] || continue
-  if np_feat_too_long "$np_feat_file"; then
-    np_feat_log "plugins: $np_feat_file has a line or value that's too long, ignored"
-    continue
-  fi
-  np_feat_key=$(np_feat_first "$np_feat_file" key)
-  if [ -z "$np_feat_key" ]; then
-    np_feat_log "plugins: $np_feat_file has no key, ignored"
-    continue
-  fi
-  if ! printf '%s\n' "$np_feat_key" | LC_ALL=C grep -qx 'NOTPROTON_[A-Z0-9_]\{1,\}'; then
-    np_feat_log "plugins: $np_feat_file has an invalid key $np_feat_key, ignored"
-    continue
-  fi
-  if [ -z "$(np_feat_first "$np_feat_file" label)" ]; then
-    np_feat_log "plugins: $np_feat_file has no label, ignored"
-    continue
-  fi
-  case "$(np_feat_first "$np_feat_file" section)" in
-    ("" | dev) ;;
-    (*) np_feat_log "plugins: $np_feat_file is not in the dev section, ignored"; continue ;;
-  esac
-  if [ -n "$(np_feat_file_of "$np_feat_key")" ]; then
-    np_feat_log "plugins: $np_feat_file repeats key $np_feat_key, ignored"
-    continue
-  fi
-  if [ "$np_feat_count" -ge 32 ]; then
-    np_feat_log "plugins: $np_feat_file is over the 32 plugin limit, ignored"
-    continue
-  fi
-  np_feat_count=$((np_feat_count + 1))
-  np_feat_list="$np_feat_list
-$np_feat_key $np_feat_file"
-done <<NP_FEAT_FILES
-$np_feat_files
+# Parse once in byte order; per-field subprocesses are too costly at 512 rows.
+np_feat_list=$(/usr/bin/perl - "$np_feat_dir" "$log" "${app_id-}" <<'NP_FEAT_FILES'
+use strict;
+use warnings;
+my ($dir, $log, $app) = @ARGV;
+opendir(my $dh, $dir) or exit 0;
+my @names = sort grep { !/^\./ && !/\n/ && /\.conf\z/ } readdir($dh);
+closedir($dh);
+my %limit = (key => 192, label => 192, description => 512, section => 32,
+             on => 32, off => 32, depends => 192, requires => 192);
+my %seen;
+my $count = 0;
+sub reject {
+    my ($file, $why) = @_;
+    open(my $out, '>>', $log) or return;
+    print $out "=== plugins: $file $why, ignored ===\n";
+}
+for my $name (@names) {
+    my $file = "$dir/$name";
+    next unless -f $file;
+    open(my $fh, '<', $file) or next;
+    my (%values, %used, $bad);
+    my ($invalid_field, $matches);
+    while (<$fh>) {
+        chomp;
+        if (length >= 2047) { $bad = 1; last }
+        if (/^\s*name\s*=\s*(.*?)\s*\z/) {
+            my $value = $1;
+            if (++$used{name} > 1 || !length($value) || length($value) > 64 || $value =~ /[\x00-\x1f\x7f]/) {
+                $invalid_field = 'name';
+                last;
+            }
+            next;
+        }
+        # This launcher only supports whole-game plugins. Do not broaden scope.
+        if (/^\s*processes\s*=/) {
+            $invalid_field = 'processes';
+            last;
+        }
+        if (/^\s*apps\s*=\s*(.*?)\s*\z/) {
+            my $id = $1;
+            if (++$used{apps} > 128 || $id !~ /\A[1-9][0-9]{0,9}\z/ || $id > 4294967295) {
+                $invalid_field = 'apps';
+                last;
+            }
+            $matches = 1 if $id eq $app;
+            next;
+        }
+        if (/^\s*graphics_backends\s*=\s*(.*?)\s*\z/) {
+            my @backends = split ' ', $1;
+            my %listed;
+            if (++$used{graphics_backends} > 1 || !@backends ||
+                grep { !/\A(?:auto|d3dmetal|dxmt|dxvk|wined3d)\z/ || $listed{$_}++ } @backends) {
+                $invalid_field = 'graphics_backends';
+                last;
+            }
+            next;
+        }
+        next unless /^\s*(\w+)\s*=\s*(.*\S)\s*\z/;
+        my ($field, $value) = ($1, $2);
+        next unless exists $limit{$field};
+        next if ++$used{$field} > ($field eq 'requires' ? 4 : 1);
+        if (length($value) >= $limit{$field}) { $bad = 1; last }
+        $values{$field} = $value;
+    }
+    close($fh);
+    my $key = $values{key};
+    if (($invalid_field // '') eq 'processes') { reject($file, 'requires unsupported process targeting'); next }
+    if ($invalid_field) { reject($file, "has invalid $invalid_field"); next }
+    if ($bad) { reject($file, "has a line or value that's too long"); next }
+    unless (defined $key) { reject($file, 'has no key'); next }
+    unless ($key =~ /\ANOTPROTON_[A-Z0-9_]+\z/) { reject($file, "has an invalid key $key"); next }
+    unless (exists $values{label}) { reject($file, 'has no label'); next }
+    if (($values{section} // 'dev') ne 'dev') { reject($file, 'is not in the dev section'); next }
+    if ($seen{$key}) { reject($file, "repeats key $key"); next }
+    if ($count >= 512) { reject($file, 'is over the 512 plugin limit'); next }
+    $seen{$key} = 1;
+    $count++;
+    # Reserve the same duplicate keys and capacity slots as the panel.
+    next if $used{apps} && !$matches;
+    print "$key $file\n";
+}
 NP_FEAT_FILES
+) || exit 1
 
+# A renderer can replace Wine DLLs and add others. Keep the first copy and
+# only undo writes whose bytes we still own. Never infer ownership from a plugin.
+np_feat_reconcile() {
+  if ! /usr/bin/perl - "$WINEPREFIX" "$1" "$2" "${wine_unix-}" 2>>"$log" <<'NP_RENDERER'
+use strict;
+use warnings;
+use Digest::SHA qw(sha256_hex);
+use Fcntl qw(:DEFAULT O_NOFOLLOW);
+use File::Temp qw(tempfile);
+my ($prefix, $stage, $operation, $wine) = @ARGV;
+my $system = "$prefix/drive_c/windows/system32";
+my $state = "$prefix/.isotope-renderer-v1";
+
+sub safe_dir {
+    my ($path) = @_;
+    return unless $path =~ m{^/} && $path !~ m{/\.\.(?:/|$)};
+    my $parent = '';
+    for (split '/', $path) {
+        next unless length;
+        $parent .= "/$_";
+        return if -l $parent || !-d $parent;
+    }
+    return 1;
+}
+
+sub contents {
+    my ($path) = @_;
+    unless (lstat $path) {
+        return undef if $!{ENOENT};
+        die "$path: $!";
+    }
+    die "unsafe file $path\n" unless -f _;
+    sysopen my $fh, $path, O_RDONLY | O_NOFOLLOW or die "$path: $!";
+    local $/;
+    my $bytes = <$fh>;
+    die "short read $path\n" unless defined $bytes && length($bytes) == -s $fh;
+    return $bytes;
+}
+
+sub replace_file {
+    my ($dir, $name, $bytes, $mode, $expected) = @_;
+    my ($fh, $tmp) = tempfile(DIR => $dir, UNLINK => 1);
+    print {$fh} $bytes or die "write $tmp: $!";
+    close $fh or die "close $tmp: $!";
+    chmod $mode, $tmp or die "chmod $tmp: $!";
+    die "changed: $name\n" unless safe_dir($dir) && digest(contents("$dir/$name")) eq ($expected // '-');
+    rename $tmp, "$dir/$name" or die "rename $tmp: $!";
+}
+
+sub digest { defined $_[0] ? sha256_hex($_[0]) : '-' }
+
+my @dlls = qw(d3d10core.dll d3d11.dll dxgi.dll winemetal.dll nvapi64.dll nvngx.dll);
+die "missing or unsafe system directory: $system\n" unless length($prefix) && safe_dir($system);
+if ($operation ne 'renderer') {
+    # Ordinary plugins own only the copies recorded here. Leave upstream's
+    # original/ and from-plugins/ directories untouched on migrated prefixes.
+    my $root = "$prefix/.notproton-staged";
+    my $store = "$root/isotope-v1";
+    for my $dir ($root, $store) {
+        if (!-e $dir && !-l $dir) {
+            exit 0 unless length $stage;
+            mkdir $dir, 0700 or die "mkdir $dir: $!";
+        }
+        die "unsafe plugin backup directory: $dir\n" unless safe_dir($dir);
+    }
+    my %renderer = map { $_ => 1 } @dlls;
+    my (%wanted, %existing, %saved);
+    sub entries {
+        opendir my $dh, $_[0] or die "open $_[0]: $!";
+        return sort grep { !/^\./ && !/[\r\n]/ } readdir $dh;
+    }
+    for my $dir (split /\n/, $stage) {
+        next unless length $dir;
+        die "unsafe plugin stage: $dir\n" unless safe_dir($dir);
+        for my $file (entries($dir)) {
+            next unless -f "$dir/$file";
+            next if $operation eq 'alongside' && $renderer{lc $file};
+            $wanted{lc $file} = [$file, "$dir/$file"];
+        }
+    }
+    for my $file (entries($store)) {
+        next unless $file =~ /\A([0-9a-f]+)\.receipt\z/ && length($1) % 2 == 0;
+        my $key = pack('H*', $1);
+        die "invalid plugin receipt name\n" if $key =~ m{\A\.|[/\x00\r\n]} || lc($key) ne $key;
+        next if $operation eq 'release' && !$renderer{$key};
+        $saved{$key} = $file;
+    }
+    for my $file (entries($system)) {
+        my $key = lc $file;
+        next unless $saved{$key} || $wanted{$key};
+        die "ambiguous system32 name: $file\n" if exists $existing{$key};
+        $existing{$key} = $file;
+    }
+    my %keys = (%saved, %wanted);
+    for my $key (sort keys %keys) {
+        my $src = $wanted{$key};
+        my $name = $existing{$key} // ($src ? $src->[0] : $key);
+        my $dst = "$system/$name";
+        next if -d $dst && !-l $dst && !$saved{$key};
+        my $now = contents($dst);
+        my $next = $src ? contents($src->[1]) : undef;
+        die "missing plugin source: $name\n" if $src && !defined $next;
+        my $id = unpack('H*', $key) . '.receipt';
+        my $path = "$store/$id";
+        my $record = contents($path);
+        my $original = $now;
+        my $mode = defined $now ? (stat $dst)[2] & 0777 : 0644;
+        my $current = digest($now);
+        my $save = sub {
+            my $fields = sprintf "%s\n%03o\n%d\n%s", $_[0], $mode, defined($original) ? 1 : 0, $original // '';
+            my $receipt = sha256_hex("$key\n$fields") . "\n$fields";
+            replace_file($store, $id, $receipt, 0600, digest($record));
+            $record = $receipt;
+        };
+        my $pending;
+        if (defined $record) {
+            my ($sum, $fields) = split /\n/, $record, 2;
+            die "bad plugin receipt: $name\n" unless defined $fields && sha256_hex("$key\n$fields") eq $sum;
+            my ($owned, $perm, $had, $bytes) = split /\n/, $fields, 4;
+            die "invalid plugin metadata: $name\n" unless defined $bytes && $perm =~ /\A[0-7]{3}\z/ && $had =~ /\A[01]\z/;
+            $original = $had ? $bytes : undef;
+            $mode = oct $perm;
+            my ($target, $prior) = $owned =~ /\A([a-f0-9]{64})(?::([a-f0-9]{64}))?\z/;
+            die "invalid plugin ownership: $name\n" unless defined $target;
+            $pending = defined $prior;
+            if (defined $now && $current ne $target && !($pending && $current eq $prior) && $current ne digest($original)) {
+                # Preserve external edits on disable, or back them up before restaging.
+                next unless $src;
+                $original = $now;
+                $mode = (stat $dst)[2] & 0777;
+            }
+        }
+        if ($src) {
+            my $target = digest($next);
+            if ($current eq $target) {
+                $save->($target) if $pending;
+                next;
+            }
+            # A switch spans two atomic renames. Accept either complete DLL
+            # until publication succeeds, then retire the previous digest.
+            my $switch = defined $now && $current ne digest($original);
+            $save->($switch ? "$target:$current" : $target);
+            replace_file($system, $name, $next, 0644, $current);
+            $save->($target) if $switch;
+        } else {
+            if ((!defined $original || (length($original) >= 80 && substr($original, 64, 16) eq 'Wine builtin DLL')) && $wine =~ m{^(/.+)-unix\z}) {
+                my $base = "$1-windows";
+                $original = contents("$base/$name") if safe_dir($base) && -f "$base/$name" && !-l "$base/$name";
+            }
+            if (defined $original) {
+                replace_file($system, $name, $original, $mode, digest($now)) unless digest($now) eq digest($original);
+            } elsif (defined $now) {
+                die "changed: $name\n" unless safe_dir($system) && digest(contents($dst)) eq digest($now);
+                unlink $dst or die "unlink $dst: $!";
+            }
+            unlink $path or die "unlink $path: $!";
+        }
+    }
+    exit 0;
+}
+if (length $stage) {
+    die "missing or unsafe stage directory: $stage\n" unless safe_dir($stage);
+    die "no renderer DLLs in $stage\n" unless grep { -f "$stage/$_" } @dlls;
+}
+if (-e $state || -l $state) {
+    die "unsafe renderer state: $state\n" unless safe_dir($state) && (contents("$state/version") // '') eq "Isotope renderer 1\n";
+}
+
+sub reconcile {
+    my ($dll) = @_;
+    my $selected = length($stage) ? contents("$stage/$dll") : undef;
+    my $record = contents("$state/$dll.sha256");
+    return unless defined $selected || defined $record;
+    my $backup = contents("$state/$dll");
+    my $mode = 0;
+    my $expected;
+    if (defined $record) {
+        my ($original, $permissions, $owned, $sum) = $record =~ /\A(-|[a-f0-9]{64}) ([0-7]{3}) (-|[a-f0-9]{64}) ([a-f0-9]{64})\n\z/;
+        die "bad renderer backup: $dll\n" unless defined $sum && digest($backup) eq $original
+            && sha256_hex("$dll $original $permissions $owned") eq $sum;
+        return if !defined $selected && $owned eq '-';
+        $expected = $owned eq '-' ? $original : $owned;
+        $mode = oct($permissions);
+    }
+    my $bytes = contents("$system/$dll");
+    my $current = digest($bytes);
+    if (defined $record) {
+        # Wine may restore the verified backup. A missing helper is not a restore.
+        my $restored = defined $backup && defined $bytes && $bytes eq $backup;
+        die "externally changed: $dll; save your edits and restore the previous file in $system\n"
+            unless $current eq $expected || $restored;
+    } else {
+        die "untracked backup: $dll\n" if defined $backup;
+        return if $current eq digest($selected);
+        if (!-d $state) {
+            mkdir $state, 0700 or die "mkdir $state: $!";
+            replace_file($state, 'version', "Isotope renderer 1\n", 0600);
+        }
+        if ($current ne '-') {
+            $backup = $bytes;
+            $mode = (stat("$system/$dll"))[2] & 0777;
+            replace_file($state, $dll, $backup, 0600);
+        }
+    }
+    # '-' records absence in the original field and no ownership in the last.
+    my $save = sub {
+        my $fields = sprintf '%s %03o %s', digest($backup), $mode, $_[0];
+        my $receipt = "$fields " . sha256_hex("$dll $fields") . "\n";
+        replace_file($state, "$dll.sha256", $receipt, 0600, digest($record));
+        $record = $receipt;
+    };
+    $save->('-') unless defined $record;
+    my $next = $selected // $backup;
+    if ($current eq digest($next)) {
+        return if defined $selected;
+    } elsif (defined $next) {
+        replace_file($system, $dll, $next, defined $selected ? 0644 : $mode, $current);
+    } else {
+        die "changed: $dll\n" unless safe_dir($system) && digest(contents("$system/$dll")) eq $current;
+        unlink "$system/$dll" or die "unlink $dll: $!";
+    }
+    $save->(digest($selected));
+}
+reconcile($_) for @dlls;
+NP_RENDERER
+  then
+    np_feat_log "Renderer or plugin staging failed for $WINEPREFIX; resolve the error above before retrying. Launch cancelled."
+    exit 1
+  fi
+}
+
+np_feat_renderer() {
+  [ -n "$1" ] || [ -e "$WINEPREFIX/.isotope-renderer-v1" ] || [ -L "$WINEPREFIX/.isotope-renderer-v1" ] || return 0
+  if [ -n "$1" ] && [ "${verb-}" = waitforexitandrun ] && [ -d "$WINEPREFIX/.notproton-staged" ]; then
+    np_feat_reconcile '' release
+  fi
+  np_feat_reconcile "$1" renderer
+}
+np_feat_stages=''
+np_feat_rendered=0
 np_feat_dylibs=""
 np_feat_envs=""
 while IFS= read -r np_feat_entry; do
   [ -n "$np_feat_entry" ] || continue
+  if [ "$np_feat_entry" = end ]; then
+    if [ "$np_feat_rendered" = 0 ]; then np_feat_renderer ''; fi
+    if [ "${verb-}" = waitforexitandrun ] && { [ -n "$np_feat_stages" ] || [ -d "$WINEPREFIX/.notproton-staged" ]; }; then
+      np_feat_op=plugins
+      [ "$np_feat_rendered" = 0 ] || np_feat_op=alongside
+      np_feat_reconcile "$np_feat_stages" "$np_feat_op"
+    fi
+    # Use the verified Wine builtins without installing a plugin DLL set into
+    # every prefix. The reconciliation above also retires any prior renderer.
+    if [ "${np_shared_dxmt:-0}" = 1 ]; then
+      export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}$np_builtin_overrides"
+      np_feat_log 'Isotope: shared DXMT (builtin), no title-specific fixes'
+    fi
+    break
+  fi
   np_feat_key=${np_feat_entry%% *}
   np_feat_file=${np_feat_entry#* }
+  np_feat_switched "$np_feat_key" "$np_feat_file" || continue
   if ! np_feat_installed "$np_feat_file"; then
-    np_feat_switched "$np_feat_key" "$np_feat_file" &&
-      np_feat_log "$np_feat_key is on but is skipped as $np_feat_key's required files are missing"
+    np_feat_log "$np_feat_key is on but is skipped as $np_feat_key's required files are missing"
     continue
   fi
   np_feat_active "$np_feat_key" 0 || continue
@@ -2140,41 +2865,32 @@ while IFS= read -r np_feat_entry; do
   fi
 
   np_feat_stage=$(np_feat_first "$np_feat_file" stage)
-  if [ -n "$np_feat_stage" ]; then
-    case "$np_feat_stage" in
-      (/*) ;;
-      (*) np_feat_stage="$HOME/$np_feat_stage" ;;
-    esac
+  case "$np_feat_stage" in
+    ("" | /*) ;;
+    (*) np_feat_stage="$HOME/$np_feat_stage" ;;
+  esac
+  if [ "$np_feat_key" = NOTPROTON_DXMT ] || [ "$np_feat_key" = NOTPROTON_DXVK ]; then
+    if [ -z "$np_feat_stage" ]; then
+      np_feat_log "$np_feat_key has no stage directory; repair $np_feat_file before retrying. Launch cancelled."
+      exit 1
+    fi
+    np_feat_renderer "$np_feat_stage"
+    np_feat_rendered=1
+  elif [ -n "$np_feat_stage" ]; then
     np_feat_sys32="$WINEPREFIX/drive_c/windows/system32"
     if [ ! -d "$np_feat_stage" ]; then
       np_feat_log "$np_feat_key copies no DLLs as $np_feat_stage doesn't exist"
     elif [ ! -d "$np_feat_sys32" ]; then
       np_feat_log "$np_feat_key copies no DLLs as the prefix has no system32"
     else
-      for np_feat_src in "$np_feat_stage"/*; do
-        [ -f "$np_feat_src" ] || continue
-        np_feat_dst="$np_feat_sys32/$(basename "$np_feat_src")"
-        if [ -d "$np_feat_dst" ]; then
-          np_feat_log "$np_feat_key skips $(basename "$np_feat_src") as system32 has a folder by that name"
-          continue
-        fi
-        cmp -s "$np_feat_src" "$np_feat_dst" && continue
-        np_feat_tmp="$np_feat_dst.np-stage.$$"
-        rm -f "$np_feat_tmp"
-        if { cp -c "$np_feat_src" "$np_feat_tmp" 2>/dev/null \
-             || cp "$np_feat_src" "$np_feat_tmp"; } && mv -f "$np_feat_tmp" "$np_feat_dst"; then
-          np_feat_log "$np_feat_key copied $(basename "$np_feat_src") into system32"
-        else
-          rm -f "$np_feat_tmp"
-          np_feat_log "$np_feat_key failed to copy $(basename "$np_feat_src") into system32"
-        fi
-      done
+      np_feat_stages="$np_feat_stages
+$np_feat_stage"
     fi
   fi
 
   np_feat_over=$(np_feat_first "$np_feat_file" overrides)
-  if { [ "$np_dw_builtin" = 1 ] || [ "$np_dow4_builtin" = 1 ]; } && [ "$np_feat_key" = NOTPROTON_DXMT ]; then
-    np_feat_over='d3d10core,d3d11,dxgi,winemetal=b'
+  if [ "${np_profile_id:--}" != - ] && [ "$np_feat_key" = NOTPROTON_DXMT ]; then
+    np_feat_over=$np_builtin_overrides
   fi
   if [ -n "$np_feat_over" ]; then
     export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}$np_feat_over"
@@ -2221,6 +2937,7 @@ $(np_feat_field "$np_feat_file" env)
 NP_FEAT_ENV
 done <<NP_FEAT_LIST
 $np_feat_list
+end
 NP_FEAT_LIST
 
 game_cwd="$(pwd)"
@@ -2259,9 +2976,9 @@ for name in $np_env_passed; do
   set -- --env "$name=$value" "$@"
   echo "=== NOTPROTON_ENV_$name sets $name ===" >> "$log" 2>&1 || true
 done
-if [ "$np_dw_builtin" = 1 ] && [ "$app_id" = 816090 ] && [ -f "$WINEPREFIX/drive_c/windows/system32/xaudio2_7.dll" ]; then
+if [ "$np_profile_audio" = xaudio2_7:native-then-builtin ] && [ "$app_id" = "$np_profile_id" ] && [ -f "$WINEPREFIX/drive_c/windows/system32/xaudio2_7.dll" ]; then
   WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}xaudio2_7=n,b"
-  echo '=== Deathwing: prefer native XAudio2 2.7 with builtin fallback ===' >> "$log"
+  echo '=== Game profile: prefer native XAudio2 2.7 with builtin fallback ===' >> "$log"
 fi
 set -- \
   --env CX_ROOT="$CX_ROOT" \
@@ -2294,5 +3011,10 @@ echo "=== game exited status=$status, killing wine prefix ===" >> "$log" 2>&1 ||
 kill_wine_prefix
 [ -z "$STEAM_COMPAT_DATA_PATH" ] \
   || record_session "$loader_root/notproton-wine.log" "$(($(date +%s) - np_started))" "$np_terminated"
+if [ -n "${cloud_snapshot:-}" ] && ! np_cloud_sync finish "$cloud_snapshot"; then
+  echo 'AutoCloud: exit copy failed; review the local game saves before playing again.' >> "$log"
+  show_alert "Save sync needs review" "Isotope could not verify the exit copy. Check local saves before starting another session."
+  exit 1
+fi
 echo "=== wine prefix killed, session ending ===" >> "$log" 2>&1 || true
 exit $status

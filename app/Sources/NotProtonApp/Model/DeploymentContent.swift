@@ -7,6 +7,8 @@ enum DeploymentContent {
         let builtAt: Int64
         var dylibHashes: [String]? = nil
 
+        var isValid: Bool { !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && builtAt > 0 }
+
         func isNewer(than other: Build) -> Bool {
             let order = version.compare(other.version, options: .numeric)
             return order == .orderedDescending || (order == .orderedSame && builtAt > other.builtAt)
@@ -54,6 +56,51 @@ enum DeploymentContent {
 
     static func record(beside versionFile: URL) -> URL {
         versionFile.deletingLastPathComponent().appending(path: "install-build.json")
+    }
+
+    // Both the runner and the Steam dylib publish run. Reserve their minimum build
+    // before publication so even an interrupted update cannot be undone by an older
+    // app. This is NOT an installation receipt: only finish can certify all files.
+    struct LauncherFloor {
+        private struct Stamp: Codable {
+            let build: Build
+            let sha256: String
+        }
+
+        private let file: URL
+        private let next: Stamp?
+
+        init(payload: InstallPayload.Located, version: String, deployedVersion: URL) throws {
+            file = deployedVersion.deletingLastPathComponent().appending(path: "launcher-build.json")
+            let build = Build(version: version, builtAt: payload.builtAt)
+            let digest = try Digest.sha256(of: payload.run)
+            if let data = try recordData(at: file) {
+                let prior = try JSONDecoder().decode(Stamp.self, from: data)
+                guard prior.build.isValid, prior.sha256.utf8.count == 64,
+                      prior.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                    throw invalidRecord
+                }
+                if prior.build.isNewer(than: build) {
+                    throw StepFailure(step: RunnerSetup.prepareStep,
+                                      detail: String(localized: "A newer launcher is installed. Use that build or a newer one to finish setup."))
+                }
+                if !build.isNewer(than: prior.build) {
+                    guard prior.sha256 == digest else {
+                        throw StepFailure(step: RunnerSetup.prepareStep,
+                                          detail: String(localized: "This build has a different launcher with the same version and build time. Use the original build or a newer one."))
+                    }
+                    next = nil
+                    return
+                }
+            }
+            next = Stamp(build: build, sha256: digest)
+        }
+
+        // Caller holds the installation lock from preflight through publication.
+        func reserve() throws {
+            guard let next else { return }
+            try atomicReplace(file, with: JSONEncoder().encode(next), step: RunnerSetup.prepareStep)
+        }
     }
 
     struct InstallationLock {
@@ -120,12 +167,30 @@ enum DeploymentContent {
         return fd
     }
 
-    static func readBuild(at file: URL) throws -> Build? {
-        guard FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else { return nil }
-        let build = try JSONDecoder().decode(Build.self, from: Data(contentsOf: file))
-        guard !build.version.isEmpty, build.builtAt > 0 else {
-            throw StepFailure(step: String(localized: "Check installed files"), detail: String(localized: "The installed build record is invalid."))
+    private static let invalidRecord = StepFailure(step: String(localized: "Check installed files"),
+                                                   detail: String(localized: "The installed build record is invalid."))
+
+    private static func recordData(at file: URL) throws -> Data? {
+        var info = stat()
+        guard lstat(file.path(percentEncoded: false), &info) == 0 else {
+            if errno == ENOENT { return nil }
+            throw invalidRecord
         }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw invalidRecord }
+        return try Data(contentsOf: file)
+    }
+
+    static func readLegacyVersion(at file: URL) throws -> String? {
+        guard let data = try recordData(at: file) else { return nil }
+        guard let version = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !version.isEmpty else { throw invalidRecord }
+        return version
+    }
+
+    static func readBuild(at file: URL) throws -> Build? {
+        guard let data = try recordData(at: file) else { return nil }
+        let build = try JSONDecoder().decode(Build.self, from: data)
+        guard build.isValid else { throw invalidRecord }
         return build
     }
 
@@ -151,14 +216,42 @@ enum DeploymentContent {
             hashes != deployed
         {
             throw StepFailure(step: String(localized: "Check installed files"),
-                              detail: String(localized: "Steam's installed dylib does not match this account's build record. Finish or repair its installation with the NotNotProton app that last installed it."))
+                              detail: String(localized: "Steam's installed dylib does not match this account's build record. Finish or repair its installation with the app that last installed it."))
         }
         return bundled.isNewer(than: installed) ? .update(differences) : .repair(differences)
+    }
+
+    // A reserved tool name does not make a pre-existing script ours. The same
+    // header is checked by the Steam writer in compat.c before regenerating run.
+    static func checkLaunchers(_ tools: [InstalledTool], in directory: URL) throws {
+        let header = Data("#!/bin/sh\n# notproton CrossOver compatibility tool shim\n".utf8)
+        for tool in tools {
+            let folder = directory.appending(path: tool.name)
+            let run = folder.appending(path: "run")
+            let refusal = StepFailure(step: RunnerSetup.prepareStep, detail: String(localized: "Cannot safely replace the launcher path \(run.path). Move the existing custom tool aside before continuing."))
+            for path in [directory, folder, run] {
+                var info = stat()
+                guard lstat(path.path(percentEncoded: false), &info) == 0 else {
+                    if errno == ENOENT { break }
+                    throw refusal
+                }
+                if path == run {
+                    guard info.st_mode & S_IFMT == S_IFREG else { throw refusal }
+                    let handle = try FileHandle(forReadingFrom: path)
+                    defer { try? handle.close() }
+                    guard try handle.read(upToCount: header.count) == header else { throw refusal }
+                } else if info.st_mode & S_IFMT != S_IFDIR {
+                    throw refusal
+                }
+            }
+        }
     }
 
     static func files(
         payload: InstallPayload.Located, bridgePayload: BridgePayload.Located,
         app: URL, bridge: URL, signatures: URL, fonts: URL, overlayShim: URL, iconmaker: URL, appinfo: URL,
+        ownlaunch: URL,
+        pluginHost: URL,
         compatTools: URL, tools: [InstalledTool], runners: URL
     ) -> [File] {
         var files = [
@@ -167,6 +260,8 @@ enum DeploymentContent {
             File(source: payload.overlayShim, destination: overlayShim, name: "overlay-shim.dylib"),
             File(source: payload.iconmaker, destination: iconmaker, name: "iconmaker", executable: true),
             File(source: payload.appinfo, destination: appinfo, name: "appinfo", executable: true),
+            File(source: payload.ownlaunch, destination: ownlaunch, name: "ownlaunch", executable: true),
+            File(source: payload.pluginHost, destination: pluginHost, name: "plugin-host.dylib"),
         ]
         files += payload.signatures.map {
             File(source: $0, destination: signatures.appending(path: $0.lastPathComponent),
@@ -208,11 +303,17 @@ enum DeploymentContent {
                               bridge: SupportPaths.bridge, signatures: SupportPaths.signatures,
                               fonts: SupportPaths.fonts,
                               overlayShim: SupportPaths.overlayShim, iconmaker: SupportPaths.iconmaker,
-                              appinfo: SupportPaths.appinfo, compatTools: SupportPaths.Steam.compatTools,
+                              appinfo: SupportPaths.appinfo, ownlaunch: SupportPaths.ownlaunch,
+                              pluginHost: SupportPaths.pluginHost,
+                              compatTools: SupportPaths.Steam.compatTools,
                               tools: CompatToolList.installed(), runners: SupportPaths.runners)
-            return try inspect(files: files, bundled: Build(version: version, builtAt: payload.builtAt),
+            let status = try inspect(files: files, bundled: Build(version: version, builtAt: payload.builtAt),
                                installed: readBuild(at: record(beside: SupportPaths.deployedVersion)),
-                               legacyVersion: SteamBundle.deployedVersion(), additionalDifferences: pinned.sorted())
+                               legacyVersion: readLegacyVersion(at: SupportPaths.deployedVersion), additionalDifferences: pinned.sorted())
+            if !status.blocksInstallation {
+                _ = try LauncherFloor(payload: payload, version: version, deployedVersion: SupportPaths.deployedVersion)
+            }
+            return status
         } catch {
             return .unavailable(error.localizedDescription)
         }

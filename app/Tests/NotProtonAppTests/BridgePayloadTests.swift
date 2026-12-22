@@ -18,7 +18,47 @@ struct BridgePayloadTests {
         return root
     }
 
-    @Test("Locate finds all four resources when present")
+    private let driver = "winemac-dxmt-11.18.so"
+
+    @Test("The pinned local driver stages once and a changed source cannot replace it",
+          .enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_DRIVER"] != nil))
+    func localDriver() throws {
+        let work = try scratchDirectory("bridge")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let root = try fakeResources(in: work)
+        let source = root.appending(path: driver)
+        let bridge = work.appending(path: "staged")
+        let destination = bridge.appending(path: driver)
+        let path = try #require(ProcessInfo.processInfo.environment["ISOTOPE_DRIVER"])
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: source)
+        let located = try BridgePayload.locate(root: root)
+        let first = try BridgePayload.stage(located: located, bridge: bridge)
+        #expect(first.staged.filter { $0 == driver } == [driver])
+        #expect(Digest.sha256IfPresent(destination) == DXMTVariant.v080.driver)
+        let second = try BridgePayload.stage(located: located, bridge: bridge)
+        #expect(second.staged.isEmpty)
+        #expect(second.unchanged.filter { $0 == driver } == [driver])
+
+        try Data("invalid".utf8).write(to: source, options: .atomic)
+        #expect(throws: StepFailure.self) { try BridgePayload.stage(located: located, bridge: bridge) }
+        #expect(Digest.sha256IfPresent(destination) == DXMTVariant.v080.driver)
+    }
+
+    @Test("Locate rejects a corrupt or linked driver before exposing it to deployment", arguments: [false, true])
+    func rejectsInvalidDriver(link: Bool) throws {
+        let work = try scratchDirectory("bridge")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let root = try fakeResources(in: work)
+        let source = root.appending(path: driver)
+        if link {
+            try FileManager.default.createSymbolicLink(at: source, withDestinationURL: work.appending(path: "absent"))
+        } else {
+            try Data("invalid".utf8).write(to: source)
+        }
+        #expect(throws: StepFailure.self) { try BridgePayload.locate(root: root) }
+    }
+
+    @Test("Locate finds the required resources without the optional driver")
     func locateFindsAll() throws {
         let work = try scratchDirectory("bridge")
         defer { try? FileManager.default.removeItem(at: work) }

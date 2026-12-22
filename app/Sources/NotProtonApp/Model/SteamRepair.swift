@@ -61,7 +61,7 @@ enum SteamRepair {
         guard let bundle = manifest.bundle else {
             throw StepFailure(
                 step: step,
-                detail: String(localized: "This copy of NotNotProton cannot repair Steam. Please reinstall NotNotProton.")
+                detail: String(localized: "This copy of Isotope cannot repair Steam. Please reinstall Isotope.")
             )
         }
 

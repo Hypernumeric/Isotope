@@ -114,6 +114,34 @@ struct SupportedRunnerTests {
 
 @Suite("Steam tools")
 struct CompatToolOrderTests {
+    @Test("Only the owned Isotope profile is eligible for uninstall, not trials or custom folders")
+    func officialCleanup() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let folder = root.appending(path: "isotope-proton")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appending(path: "isotope-proton-test"), withIntermediateDirectories: false)
+        func names() -> [String] { SupportPaths.Steam.notprotonTools(in: root).map(\.lastPathComponent) }
+        let run = folder.appending(path: "run")
+        try Data("custom".utf8).write(to: run)
+        #expect(names().isEmpty)
+        try Data("#!/bin/sh\n# notproton CrossOver compatibility tool shim\n".utf8).write(to: run)
+        #expect(names() == ["isotope-proton"])
+        try Data().write(to: folder.appending(path: "personal.txt"))
+        #expect(names().isEmpty)
+    }
+
+    @Test("Isotope is the preferred Staging 11.18 profile without dropping existing Steam mappings")
+    func officialProfile() throws {
+        let plain = try build("winehq-11.18")
+        #expect(!SupportedRunners.tools(for: [plain]).contains { $0.name == "isotope-proton" })
+        let staging = try build("winehq-staging-11.18")
+        let list = SupportedRunners.tools(for: [plain, staging], fexAvailable: false)
+        #expect(CompatToolList.contents(list).hasPrefix("isotope-proton\twinehq-staging-11.18\trosetta\tIsotope\n"))
+        #expect(list.filter { $0.name == "isotope-proton" }.count == 1)
+        #expect(list.contains { $0.name == "notproton-winehq-staging-11.18" })
+    }
+
 
     private func build(_ id: String) throws -> RunnerBuild {
         try #require(SupportedRunners.build(id: id))

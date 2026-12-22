@@ -7,20 +7,16 @@ on:
         description: Version to release
         required: true
         type: string
-      release_notes:
-        description: Release notes
-        required: true
-        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     uses: ./.github/workflows/app.yml
 
   release:
-    name: publish release
+    name: verify release
     needs: build
     runs-on: [self-hosted, macOS]
     steps:
@@ -40,37 +36,3 @@ jobs:
           actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' release/extracted/NotNotProton.app/Contents/Info.plist)
           test "$actual" = "$VERSION"
           make -s mincheck APP_BUNDLE=release/extracted/NotNotProton.app
-
-      - name: Resolve Sparkle tools
-        run: swift package resolve --package-path app
-
-      - name: Generate the appcast
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: ${{ inputs.release_notes }}
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          gh api markdown -f text="$RELEASE_NOTES" -f mode=gfm -f context="$GITHUB_REPOSITORY" > release/NotNotProton.html
-          printf '%s' "$SPARKLE_PRIVATE_KEY" | app/.build/artifacts/sparkle/Sparkle/bin/generate_appcast \
-            --ed-key-file - \
-            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/" \
-            --embed-release-notes \
-            release
-
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: ${{ inputs.release_notes }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          git config user.name NotNotProtonDev
-          git config user.email 347638535+NotNotProtonDev@users.noreply.github.com
-          git tag -f -a "v$VERSION" -m "Public release/$VERSION"
-          git push --force origin "v$VERSION"
-          gh release delete "v$VERSION" --yes || true
-          gh release create "v$VERSION" \
-            release/NotNotProton.zip \
-            release/appcast.xml \
-            --title "$VERSION" \
-            --notes "$RELEASE_NOTES"

@@ -42,7 +42,7 @@ struct InstallOutcome: Sendable {
 }
 
 enum SteamInstaller {
-    static let step = String(localized: "Install NotNotProton")
+    static let step = String(localized: "Install Isotope")
 
     typealias ClientStopper = @Sendable (URL, () -> Void) throws -> Bool
     typealias BundleRegistrar = @Sendable (URL) -> Void
@@ -62,6 +62,8 @@ enum SteamInstaller {
         overlayShim: URL = SupportPaths.overlayShim,
         iconmaker: URL = SupportPaths.iconmaker,
         appinfo: URL = SupportPaths.appinfo,
+        ownlaunch: URL = SupportPaths.ownlaunch,
+        pluginHost: URL = SupportPaths.pluginHost,
         deployedVersion: URL = SupportPaths.deployedVersion,
         backups: URL = SupportPaths.backups,
         compatTools: URL = SupportPaths.Steam.compatTools,
@@ -92,7 +94,7 @@ enum SteamInstaller {
             ? nil : try DeploymentContent.acquireInstallationLock(in: lockFolder, steamFolder: app.deletingLastPathComponent())
         defer { installationLock?.release() }
         guard let dylibHashes = try MachOBuild.hashesIgnoringSignature(of: payload.dylib) else {
-            throw StepFailure(step: step, detail: String(localized: "The bundled NotNotProton dylib is invalid."))
+            throw StepFailure(step: step, detail: String(localized: "The bundled Isotope dylib is invalid."))
         }
         let build = DeploymentContent.Build(version: version, builtAt: payload.builtAt,
                                             dylibHashes: dylibHashes)
@@ -104,15 +106,19 @@ enum SteamInstaller {
         let files = DeploymentContent.files(
             payload: payload, bridgePayload: bridgeLocated, app: app, bridge: bridge,
             signatures: signatures, fonts: fonts, overlayShim: overlayShim, iconmaker: iconmaker, appinfo: appinfo,
+            ownlaunch: ownlaunch,
+            pluginHost: pluginHost,
             compatTools: compatTools, tools: tools, runners: runners)
         let content = try DeploymentContent.inspect(files: files, bundled: build, installed: previousBuild,
-                                                   legacyVersion: SteamBundle.deployedVersion(at: deployedVersion))
+                                                   legacyVersion: DeploymentContent.readLegacyVersion(at: deployedVersion))
         guard content != .newerInstalled else {
-            throw StepFailure(step: step, detail: String(localized: "A newer NotNotProton build is installed. Use that build to update or repair the installed files."))
+            throw StepFailure(step: step, detail: String(localized: "A newer Isotope build is installed. Use that build to update or repair the installed files."))
         }
+        let floor = try DeploymentContent.LauncherFloor(payload: payload, version: version, deployedVersion: deployedVersion)
+        try DeploymentContent.checkLaunchers(tools, in: compatTools)
         func refuseRunningRunners() throws {
             for id in RunnerStore.clonedBuilds(in: runners) where runnerIsRunning(SupportPaths.runnerRoot(forBuild: id, runners: runners)) {
-                throw StepFailure(step: step, detail: String(localized: "A game or Wine tool is running on build \(id). Quit it before updating NotNotProton."))
+                throw StepFailure(step: step, detail: String(localized: "A game or Wine tool is running on build \(id). Quit it before updating Isotope."))
             }
         }
         try refuseRunningRunners()
@@ -144,6 +150,7 @@ enum SteamInstaller {
             try patchRunner(build, SupportPaths.clonedRoot(forBuild: build.id, runners: runners), bridge)
         }
 
+        try floor.reserve()
         if patching {
             report(.copyingDylib)
             try install(payload.dylib, at: dylib)
@@ -187,7 +194,7 @@ enum SteamInstaller {
             AppLog.note("install: bundle declares \(landed ?? "no insert")")
             throw StepFailure(
                 step: step,
-                detail: String(localized: "Steam is set up to inject a different dylib. Please repair Steam before installing NotNotProton.")
+                detail: String(localized: "Steam is set up to inject a different dylib. Please repair Steam before installing Isotope.")
             )
         }
 
@@ -241,12 +248,14 @@ enum SteamInstaller {
         }
     }
 
-    static func installIfChanged(_ file: DeploymentContent.File) throws {
-        if try file.matches() { return }
+    @discardableResult
+    static func installIfChanged(_ file: DeploymentContent.File) throws -> Bool {
+        if try file.matches() { return false }
         try install(file.source, at: file.destination)
         if file.executable {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.destination.path(percentEncoded: false))
         }
+        return true
     }
 
 
@@ -269,7 +278,7 @@ enum SteamInstaller {
         guard foreign.isEmpty else {
             throw StepFailure(
                 step: step,
-                detail: String(localized: "Another dylib is present. Repair your Steam install before installing NotNotProton.")
+                detail: String(localized: "Another dylib is present. Repair your Steam install before installing Isotope.")
             )
         }
     }
@@ -295,10 +304,10 @@ enum SteamInstaller {
     }
 
     private static let mismatchAcrossAccounts =
-        String(localized: "Steam has a different copy of NotNotProton, installed by another account on this Mac. Update NotNotProton from that account, then try again.")
+        String(localized: "Steam has a different copy of Isotope, installed by another account on this Mac. Update Isotope from that account, then try again.")
 
     private static let unpatchedAcrossAccounts =
-        String(localized: "Steam has not been set up for NotNotProton, and this account cannot change it. Install from the account that owns Steam.")
+        String(localized: "Steam has not been set up for Isotope, and this account cannot change it. Install from the account that owns Steam.")
 
     static func assertBundleIsWritable(_ app: URL) throws {
         let directory = app.appending(path: "Contents/MacOS")
@@ -327,7 +336,7 @@ enum SteamInstaller {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true
         )
-        try Data("\(version)\n".utf8).write(to: url)
+        try atomicReplace(url, with: Data("\(version)\n".utf8), step: step)
     }
 
     static func backUpPlist(_ plist: URL, into backups: URL) throws -> Bool {

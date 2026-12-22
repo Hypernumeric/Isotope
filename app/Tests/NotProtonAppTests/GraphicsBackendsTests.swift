@@ -8,6 +8,11 @@ struct GraphicsBackendsTests {
 
     private static let dxvk = try! #require(GraphicsBackends.layers.first { $0.id == "dxvk" })
 
+    private var scratch: URL {
+        if let path = ProcessInfo.processInfo.environment["TMPDIR"] { return URL(filePath: path) }
+        return FileManager.default.temporaryDirectory
+    }
+
     @Test("The conf tells the panel where the layer is staged")
     func confText() {
         let conf = GraphicsBackends.conf(for: Self.dxvk)
@@ -35,17 +40,33 @@ struct GraphicsBackendsTests {
 
     @MainActor
     @Test("An archive is unpacked into the plugin folder with its conf")
-    func stagesLayer() throws {
+    func stagesLayer() async throws {
         let root = try fixture(app: "launch")
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let backends = GraphicsBackends(plugins: root.appending(path: "plugins"), runners: root.appending(path: "runners"))
-        try backends.place(Self.dxvk, archive: root.appending(path: "layer.tgz"))
+        let backends = GraphicsBackends(plugins: root.appending(path: "plugins"), runners: root.appending(path: "runners"), temporaryDirectory: root)
+        try await backends.installDownloaded(Self.dxvk, archive: root.appending(path: "layer.tgz"))
 
         let plugins = root.appending(path: "plugins")
         #expect(FileManager.default.fileExists(atPath: plugins.appending(path: "dxvk/d3d11.dll").path(percentEncoded: false)))
         #expect(FileManager.default.fileExists(atPath: plugins.appending(path: "dxvk.conf").path(percentEncoded: false)))
         #expect(GraphicsBackends.installed(plugins: plugins) == ["dxvk"])
+    }
+
+    @MainActor
+    @Test func reportsStaleDXMTVariant() async throws {
+        let root = try fixture(app: "launch")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let version = root.appending(path: "variants/winehq-staging-11.18/dxmt-v0.80")
+        try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+        let archive = root.appending(path: "layer.tgz")
+        let layer = GraphicsLayer(id: "dxmt", title: "DXMT", summary: "", note: nil, url: archive,
+            sha256: try Digest.sha256(of: archive), dllFolder: "x86_64-windows", unixLibrary: nil,
+            overrides: "", requires: "d3d11.dll")
+        let backends = GraphicsBackends(plugins: root.appending(path: "plugins"),
+            runners: root.appending(path: "runners"), temporaryDirectory: root)
+        let error = await #expect(throws: StepFailure.self) { try await backends.installDownloaded(layer, archive: archive) }
+        #expect(error?.detail.contains(version.path) == true)
     }
 
     @MainActor
@@ -58,7 +79,7 @@ struct GraphicsBackendsTests {
         let conf = plugins.appending(path: "dxvk.conf")
         try "key = NOTPROTON_DXVK\nlabel = Mine\n".write(to: conf, atomically: true, encoding: .utf8)
 
-        let backends = GraphicsBackends(plugins: plugins, runners: root.appending(path: "runners"))
+        let backends = GraphicsBackends(plugins: plugins, runners: root.appending(path: "runners"), temporaryDirectory: root)
         try backends.place(Self.dxvk, archive: root.appending(path: "layer.tgz"))
 
         #expect(try String(contentsOf: conf, encoding: .utf8) == "key = NOTPROTON_DXVK\nlabel = Mine\n")
@@ -76,7 +97,7 @@ struct GraphicsBackendsTests {
         try FileManager.default.createDirectory(at: arm, withIntermediateDirectories: true)
 
         let dxmt = try #require(GraphicsBackends.layers.first { $0.id == "dxmt" })
-        let backends = GraphicsBackends(plugins: root.appending(path: "plugins"), runners: runners)
+        let backends = GraphicsBackends(plugins: root.appending(path: "plugins"), runners: runners, temporaryDirectory: root)
         try backends.place(dxmt, archive: root.appending(path: "layer.tgz"))
 
         #expect(FileManager.default.fileExists(atPath: unix.appending(path: "winemetal.so").path(percentEncoded: false)))
@@ -85,25 +106,99 @@ struct GraphicsBackendsTests {
                 atPath: arm.appending(path: "winemetal.so").path(percentEncoded: false)))
     }
 
+    @MainActor
+    @Test("Library placement skips linked runner directories")
+    func linkedRunner() throws {
+        let root = try fixture(app: "launch")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let runners = root.appending(path: "runners")
+        let wine = runners.appending(path: "test/CrossOver/lib/wine")
+        let outside = root.appending(path: "outside")
+        try fm.createDirectory(at: wine, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: wine.appending(path: "x86_64-unix"), withDestinationURL: outside)
+        let dxmt = try #require(GraphicsBackends.layers.first { $0.id == "dxmt" })
+        let backends = GraphicsBackends(plugins: root.appending(path: "plugins"), runners: runners, temporaryDirectory: root)
+        try backends.place(dxmt, archive: root.appending(path: "layer.tgz"))
+        #expect(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
+    }
+
+    @MainActor
+    @Test("Substituted and missing DXMT archives leave the plugin and runner untouched")
+    func rejectsUnverifiedDXMT() async throws {
+        let root = try fixture(app: "launch")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plugins = root.appending(path: "plugins")
+        let runners = root.appending(path: "runners")
+        let dll = plugins.appending(path: "dxmt/d3d11.dll")
+        let library = runners.appending(path: "test/CrossOver/lib/wine/x86_64-unix/winemetal.so")
+        for file in [dll, library] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("original".utf8).write(to: file)
+        }
+        let dxmt = try #require(GraphicsBackends.layers.first { $0.id == "dxmt" })
+        let backends = GraphicsBackends(plugins: plugins, runners: runners, temporaryDirectory: root)
+        for name in ["layer.tgz", "missing.tgz"] {
+            do {
+                try await backends.installDownloaded(dxmt, archive: root.appending(path: name))
+                Issue.record("Accepted \(name)")
+            } catch {
+                if name == "layer.tgz" { #expect(error.localizedDescription.contains("SHA-256")) }
+                else { #expect(error is CocoaError) }
+            }
+            #expect(try Data(contentsOf: dll) == Data("original".utf8))
+            #expect(try Data(contentsOf: library) == Data("original".utf8))
+            #expect(!FileManager.default.fileExists(atPath: plugins.appending(path: "dxmt.conf").path))
+        }
+    }
+
+    @MainActor
+    @Test("The published DXMT v0.80 builtin archive installs its x64 DLLs and runner library",
+          .enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_DXMT_ARCHIVE"] != nil))
+    func genuineDXMTArchive() async throws {
+        let archive = try #require(ProcessInfo.processInfo.environment["ISOTOPE_DXMT_ARCHIVE"])
+        let dxmt = try #require(GraphicsBackends.layers.first { $0.id == "dxmt" })
+        let root = scratch.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plugins = root.appending(path: "plugins")
+        let runners = root.appending(path: "runners")
+        let unix = runners.appending(path: "test/CrossOver/lib/wine/x86_64-unix")
+        try FileManager.default.createDirectory(at: unix, withIntermediateDirectories: true)
+        let backends = GraphicsBackends(plugins: plugins, runners: runners, temporaryDirectory: root)
+        try await backends.installDownloaded(dxmt, archive: URL(filePath: archive))
+
+        for (name, size) in ["d3d10core.dll": 1531476, "d3d11.dll": 5350886, "dxgi.dll": 1890058,
+                             "winemetal.dll": 73478, "nvapi64.dll": 1905830, "nvngx.dll": 1579890] {
+            let file = plugins.appending(path: "dxmt/\(name)")
+            #expect(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == size)
+        }
+        let library = unix.appending(path: "winemetal.so")
+        #expect(try library.resourceValues(forKeys: [.fileSizeKey]).fileSize == 31805040)
+        #expect(GraphicsBackends.installed(plugins: plugins) == ["dxmt"])
+    }
+
     @Test("An archive without the expected folder is refused")
     @MainActor
     func refusesWrongArchive() throws {
         let root = try fixture(app: "launch")
         defer { try? FileManager.default.removeItem(at: root) }
-        let archive = FileManager.default.temporaryDirectory.appending(path: "np-empty-\(UUID().uuidString).tgz")
+        let archive = scratch.appending(path: "np-empty-\(UUID().uuidString).tgz")
         defer { try? FileManager.default.removeItem(at: archive) }
         let archiveAt = archive.path(percentEncoded: false)
         let rootAt = root.path(percentEncoded: false)
-        try Shell.run("/usr/bin/tar", ["-czf", archiveAt, "-C", rootAt, "launch"])
+        let tar = try Shell.run("/usr/bin/tar", ["-czf", archiveAt, "-C", rootAt, "launch"])
+        try #require(tar.succeeded)
 
-        let backends = GraphicsBackends(plugins: root.appending(path: "plugins"), runners: root.appending(path: "runners"))
+        let backends = GraphicsBackends(plugins: root.appending(path: "plugins"), runners: root.appending(path: "runners"), temporaryDirectory: root)
         #expect(throws: (any Error).self) { try backends.place(Self.dxvk, archive: archive) }
     }
 
     // An archive shaped like the release's: <anything>/x64/*.dll and <anything>/x86_64-unix/winemetal.so.
     private func fixture(app: String) throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appending(path: "np-layer-\(UUID().uuidString)")
+        let root = scratch.appending(path: "np-layer-\(UUID().uuidString)")
         let source = root.appending(path: "source/payload")
+        try FileManager.default.createDirectory(at: root.appending(path: app), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: source.appending(path: "x64"), withIntermediateDirectories: true)
         try Data("dll".utf8).write(to: source.appending(path: "x64/d3d11.dll"))
         try FileManager.default.createDirectory(
@@ -115,7 +210,8 @@ struct GraphicsBackendsTests {
 
         let archive = root.appending(path: "layer.tgz").path(percentEncoded: false)
         let sourceAt = root.appending(path: "source").path(percentEncoded: false)
-        try Shell.run("/usr/bin/tar", ["-czf", archive, "-C", sourceAt, "payload"])
+        let tar = try Shell.run("/usr/bin/tar", ["-czf", archive, "-C", sourceAt, "payload"])
+        try #require(tar.succeeded)
         return root
     }
 }

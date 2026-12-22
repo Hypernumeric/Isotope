@@ -3,6 +3,13 @@ import Foundation
 @main
 enum Launch {
     static func main() {
+        if CommandLine.arguments.dropFirst().contains("--profile-preview") {
+            let arguments = Array(CommandLine.arguments.dropFirst())
+            let result = ProfileAgentAdapter.command(arguments, input: .standardInput,
+                store: ProfileStore(directory: SupportPaths.support.appendingPathComponent("profiles")))
+            FileHandle.standardOutput.write(result.data + Data([10]))
+            exit(result.status)
+        }
         if CommandLine.arguments.dropFirst().first == RebuildPrefixCommand.flag {
             // Out of the launching process group, so stopping the game in Steam cannot take
             // the rebuild with it.
@@ -52,7 +59,7 @@ enum RebuildPrefixCommand {
         else { throw refused("The game prefix could not be found under steamapps/compatdata.") }
         guard let tool = tools.first(where: {
             $0.name == arguments[1] && $0.build == arguments[2] && $0.tool.flavor.rawValue == arguments[3]
-        }) else { throw refused("The selected compatibility tool is unavailable. Set it up in NotNotProton first.") }
+        }) else { throw refused("The selected compatibility tool is unavailable. Set it up in Isotope first.") }
         let library = SteamLibrary(root: steamapps.deletingLastPathComponent())
         return Request(
             prefix: WinePrefix(appID: appID, name: PrefixStore.appName(appID: appID, in: library),
@@ -130,16 +137,28 @@ enum RebuildPrefixCommand {
         return root.appending(path: statusName)
     }
 
+    static func refreshExecutableRecord(_ executable: URL, in support: URL) {
+        let fm = FileManager.default
+        let record = support.appending(path: executableRecord)
+        if let recorded = try? String(contentsOf: record, encoding: .utf8) {
+            guard !fm.isExecutableFile(atPath: recorded) else { return }
+        } else {
+            guard fm.fileExists(atPath: support.appending(path: "dylib.version").path(percentEncoded: false)) else { return }
+        }
+        AppLog.note("app-executable is stale, recording \(executable.path(percentEncoded: false))")
+        try? recordExecutable(executable, in: support)
+    }
+
     static func recordExecutable(_ executable: URL, in support: URL) throws {
         // A translocated copy or a mounted disk image is gone by the next launch, so nothing
         // recorded from there would still run.
         let readOnly = (try? executable.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true
         if readOnly || executable.pathComponents.contains("AppTranslocation") {
-            AppLog.note("install: NotNotProton runs from \(executable.path), so Steam cannot start rebuilds")
+            AppLog.note("install: Isotope runs from \(executable.path), so Steam cannot start rebuilds")
             try? FileManager.default.removeItem(at: support.appending(path: executableRecord))
             return
         }
         try atomicReplace(support.appending(path: executableRecord),
-                          with: Data(executable.path(percentEncoded: false).utf8), step: "Record NotNotProton app")
+                          with: Data(executable.path(percentEncoded: false).utf8), step: "Record Isotope app")
     }
 }

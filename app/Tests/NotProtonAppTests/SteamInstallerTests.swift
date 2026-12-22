@@ -42,7 +42,13 @@ struct SteamInstallerTests {
 
         let appinfo = root.appending(path: "appinfo")
         try FileManager.default.copyItem(at: dylib, to: appinfo)
-        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: root.appending(path: "run"))
+
+        let ownlaunch = root.appending(path: "ownlaunch")
+        try FileManager.default.copyItem(at: dylib, to: ownlaunch)
+
+        let pluginHost = root.appending(path: "plugin-host.dylib")
+        try FileManager.default.copyItem(at: dylib, to: pluginHost)
+        try Data("#!/bin/sh\n# notproton CrossOver compatibility tool shim\nexit 0\n".utf8).write(to: root.appending(path: "run"))
         try Data("100\n".utf8).write(to: root.appending(path: "build-time"))
 
         try Data("{}".utf8).write(to: signatureDir.appending(path: "1788400362.json"))
@@ -68,6 +74,8 @@ struct SteamInstallerTests {
         var overlayShim: URL { support.appending(path: "overlay-shim.dylib") }
         var iconmaker: URL { support.appending(path: "iconmaker") }
         var appinfo: URL { support.appending(path: "appinfo") }
+        var ownlaunch: URL { support.appending(path: "ownlaunch") }
+        var pluginHost: URL { support.appending(path: "plugin-host.dylib") }
         var deployedVersion: URL { support.appending(path: "dylib.version") }
         var backups: URL { support.appending(path: "backups") }
         var bridge: URL { support.appending(path: "bridge") }
@@ -108,6 +116,10 @@ struct SteamInstallerTests {
     ) throws -> InstallOutcome {
         let outcome = try SteamInstaller.run(
             payload: fixture.payload,
+            bridgePayload: BridgePayload.locate(
+                root: URL(filePath: #filePath)
+                    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                    .appending(path: "Sources/NotProtonApp/Resources/payload/bridge")),
             version: version,
             app: fixture.app,
             bridge: fixture.bridge,
@@ -116,6 +128,8 @@ struct SteamInstallerTests {
             overlayShim: fixture.overlayShim,
             iconmaker: fixture.iconmaker,
             appinfo: fixture.appinfo,
+            ownlaunch: fixture.ownlaunch,
+            pluginHost: fixture.pluginHost,
             deployedVersion: fixture.deployedVersion,
             backups: fixture.backups,
             compatTools: fixture.work.appending(path: "compatibilitytools.d"),
@@ -154,6 +168,8 @@ struct SteamInstallerTests {
         #expect(files.fileExists(atPath: fixture.overlayShim.path(percentEncoded: false)))
         #expect(files.fileExists(atPath: fixture.iconmaker.path(percentEncoded: false)))
         #expect(files.fileExists(atPath: fixture.appinfo.path(percentEncoded: false)))
+        #expect(files.isExecutableFile(atPath: fixture.ownlaunch.path(percentEncoded: false)))
+        #expect(files.contentsEqual(atPath: fixture.pluginHost.path, andPath: fixture.payload.pluginHost.path))
         #expect(
             try String(contentsOf: fixture.deployedVersion, encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines) == "9.9.9-test"
@@ -453,6 +469,8 @@ struct SteamInstallerTests {
         #expect(files.fileExists(atPath: fixture.overlayShim.path(percentEncoded: false)))
         #expect(files.fileExists(atPath: fixture.iconmaker.path(percentEncoded: false)))
         #expect(files.fileExists(atPath: fixture.appinfo.path(percentEncoded: false)))
+        #expect(files.isExecutableFile(atPath: fixture.ownlaunch.path(percentEncoded: false)))
+        #expect(files.contentsEqual(atPath: fixture.pluginHost.path, andPath: fixture.payload.pluginHost.path))
         #expect(
             try files.contentsOfDirectory(atPath: fixture.signatures.path(percentEncoded: false))
                 .sorted() == ["1788400362.json", "1788652215.json"]
@@ -551,6 +569,42 @@ struct SteamInstallerTests {
         #expect(recorded == expected)
     }
 
+    @Test("A pending Steam upgrade protects the new launcher even before finish")
+    func guardsPendingLauncherUpgrade() async throws {
+        let work = try scratchDirectory("pending-upgrade")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let fixture = try await self.fixture(into: work)
+        let runners = fixture.support.appending(path: "runners")
+        let root = SupportPaths.clonedRoot(forBuild: DXMTVariant.buildID, runners: runners)
+        try FileManager.default.createDirectory(at: root.appending(path: "lib/wine"), withIntermediateDirectories: true)
+        let run = work.appending(path: "compatibilitytools.d/notproton-\(DXMTVariant.buildID)/run")
+        let old = try Data(contentsOf: fixture.payload.run)
+        let new = Data("#!/bin/sh\n# notproton CrossOver compatibility tool shim\nexit 2\n".utf8)
+        _ = try install(fixture, version: "1.0")
+        let record = DeploymentContent.record(beside: fixture.deployedVersion)
+        let before = try Data(contentsOf: record)
+        try #require(try Data(contentsOf: run) == old)
+        try new.write(to: fixture.payload.run)
+        let pending = try install(fixture, version: "2.0", recordBuild: false)
+        try #require(try Data(contentsOf: run) == new)
+        #expect(throws: StepFailure.self) {
+            try SteamInstaller.finish(pending, deployedVersion: fixture.deployedVersion, isCurrent: { _ in false })
+        }
+        try old.write(to: fixture.payload.run)
+        let calls = Calls()
+        let error = #expect(throws: StepFailure.self) { try install(fixture, version: "1.0", calls: calls) }
+        #expect(error?.detail.contains("newer") == true)
+        #expect(calls.registrations.isEmpty)
+        #expect(try Data(contentsOf: record) == before)
+        #expect(try Data(contentsOf: run) == new)
+        let collision = #expect(throws: StepFailure.self) { try install(fixture, version: "2.0") }
+        #expect(collision?.detail.contains("different launcher") == true)
+        #expect(try Data(contentsOf: run) == new)
+        try new.write(to: fixture.payload.run)
+        _ = try install(fixture, version: "2.0")
+        #expect(try DeploymentContent.readBuild(at: record) == pending.build)
+    }
+
     @Test("An older package is refused before any installed files change")
     func refusesDowngrade() async throws {
         let work = try scratchDirectory("install-newer")
@@ -565,7 +619,7 @@ struct SteamInstallerTests {
 
         let error = try #require(throws: StepFailure.self) { try install(fixture, calls: calls, stopped: true) }
 
-        #expect(error.detail.contains("newer NotNotProton"))
+        #expect(error.detail.contains("newer Isotope"))
         #expect(try Data(contentsOf: fixture.deployedDylib) == before)
         #expect(try DeploymentContent.readBuild(at: record) == newer)
         #expect(calls.registrations.isEmpty)
@@ -621,9 +675,11 @@ struct SteamInstallerTests {
         let files = DeploymentContent.files(payload: fixture.payload, bridgePayload: bridge, app: fixture.app,
                                             bridge: fixture.bridge, signatures: fixture.signatures,
                                             fonts: fixture.fonts, overlayShim: fixture.overlayShim, iconmaker: fixture.iconmaker,
-                                            appinfo: fixture.appinfo, compatTools: work.appending(path: "compatibilitytools.d"),
+                                            appinfo: fixture.appinfo, ownlaunch: fixture.ownlaunch,
+                                            pluginHost: fixture.pluginHost,
+                                            compatTools: work.appending(path: "compatibilitytools.d"),
                                             tools: tools, runners: runners)
-        #expect(try files.allSatisfy { try $0.matches() })
+        for f in files { #expect(try f.matches(), "mismatch: \(f.name)") }
     }
 
     @Test("Fonts a newer build no longer ships are removed")
@@ -722,5 +778,68 @@ struct SteamInstallerTests {
         }
         #expect(!FileManager.default.fileExists(atPath: DeploymentContent.record(beside: fixture.deployedVersion).path))
         #expect(!FileManager.default.fileExists(atPath: fixture.deployedVersion.path))
+    }
+
+    @Test("A refused downgrade leaves every deployed artifact and the record untouched")
+    func refusesDowngradeLeavesDeployedArtifactsUnchanged() async throws {
+        let work = try scratchDirectory("install-downgrade-rollback")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let fixture = try await self.fixture(into: work)
+        _ = try install(fixture)
+        let runners = fixture.support.appending(path: "runners")
+        let runner = SupportPaths.clonedRoot(forBuild: SupportedRunners.all[0].id, runners: runners)
+        try FileManager.default.createDirectory(at: runner.appending(path: "lib/wine"), withIntermediateDirectories: true)
+        _ = try install(fixture)
+        let tools = CompatToolList.installed(runners: runners, file: fixture.support.appending(path: "tools"))
+        try #require(!tools.isEmpty)
+        let launchers = tools.map { fixture.work.appending(path: "compatibilitytools.d/\($0.name)/run") }
+        let record = DeploymentContent.record(beside: fixture.deployedVersion)
+        let newer = DeploymentContent.Build(version: "9.9.9-test", builtAt: 400)
+        try JSONEncoder().encode(newer).write(to: record)
+        let watched = [fixture.deployedDylib, fixture.ownlaunch, fixture.pluginHost, record] + launchers
+        let before = try watched.map { (try Data(contentsOf: $0)) }
+        let execBefore = try launchers.map { FileManager.default.isExecutableFile(atPath: $0.path(percentEncoded: false)) }
+        let supportBefore = try FileManager.default
+            .contentsOfDirectory(atPath: fixture.support.path(percentEncoded: false))
+            .sorted()
+
+        let error = try #require(throws: StepFailure.self) {
+            try install(fixture, version: "1.0.0-test", stopped: true)
+        }
+        #expect(error.detail.contains("newer Isotope"))
+
+        #expect(try watched.map { (try Data(contentsOf: $0)) } == before)
+        #expect(try launchers.map { FileManager.default.isExecutableFile(atPath: $0.path(percentEncoded: false)) } == execBefore)
+        #expect(try FileManager.default
+            .contentsOfDirectory(atPath: fixture.support.path(percentEncoded: false))
+            .sorted() == supportBefore)
+        #expect(try DeploymentContent.readBuild(at: record) == newer)
+    }
+
+    @Test("Repairing an installed bundle restores Valve's seal and clears tracking")
+    func installToStockRestoration() async throws {
+        let work = try scratchDirectory("install-repair")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let fixture = try await self.fixture(into: work)
+        _ = try install(fixture)
+
+        // The installation really modified the staged bundle.
+        let dylib = SupportPaths.Steam.deployedDylib(inBundle: fixture.app)
+        try #require(FileManager.default.fileExists(atPath: dylib.path(percentEncoded: false)))
+        #expect(throws: StepFailure.self) { try SteamRepair.verifyValveSignature(fixture.app) }
+
+        let sentinel = work.appending(path: "userdata/steam-user-data.txt")
+        try FileManager.default.createDirectory(at: sentinel.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("keep me".utf8).write(to: sentinel)
+
+        _ = try await SteamRepair.run(
+            app: fixture.app, innerPlist: work.appending(path: "inner.plist"), updateBlocks: [],
+            backups: fixture.backups, downloads: try isolatedValveDownloads(in: work),
+            modifications: fixture.modifications, stopClient: { _, _ in false }, register: { _ in })
+
+        #expect(throws: Never.self) { try SteamRepair.verifyValveSignature(fixture.app) }
+        #expect(!FileManager.default.fileExists(atPath: dylib.path(percentEncoded: false)))
+        #expect(try fixture.modifications.paths().isEmpty)
+        #expect(try Data(contentsOf: sentinel) == Data("keep me".utf8))
     }
 }

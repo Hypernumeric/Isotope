@@ -1,0 +1,17 @@
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3654,6 +3654,14 @@
+ }
+ }
+ 
++WineContentView *dw_content_view(WineWindow *window);
++WineContentView *dw_content_view(WineWindow *window)
++{
++    __block WineContentView *result = nil;
++    OnMainThread(^{ result = [window contentView]; });
++    return result;
++}
++
+ WineMetalView *macdrv_view_create_metal_view(WineContentView *view, id<MTLDevice> device)
+ {
+     __block WineMetalView *metalView;

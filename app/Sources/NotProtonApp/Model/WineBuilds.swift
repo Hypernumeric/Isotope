@@ -10,6 +10,7 @@ struct WineBuildDownload: Sendable, Equatable, Identifiable {
     // The release tag and the asset under it.
     let release: String
     let asset: String
+    var sha256: String? = nil
 
     // Where the release lives. Gcenx publishes the WineHQ builds, Barrel the FOSS CrossOver one.
     var base = "https://github.com/Gcenx/macOS_Wine_builds/releases/download"
@@ -37,7 +38,8 @@ final class WineBuilds {
             buildID: "winehq-staging-11.15", release: "11.15", asset: "wine-staging-11.15-osx64.tar.xz"),
         WineBuildDownload(buildID: "winehq-11.18", release: "11.18", asset: "wine-devel-11.18-osx64.tar.xz"),
         WineBuildDownload(
-            buildID: "winehq-staging-11.18", release: "11.18", asset: "wine-staging-11.18-osx64.tar.xz"),
+            buildID: "winehq-staging-11.18", release: "11.18", asset: "wine-staging-11.18-macos-x64.tar.xz",
+            sha256: "b63704b91af269bc026a87f12bd297c4a50caaf570c322e600b6621ef918f127"),
         WineBuildDownload(buildID: "winehq-11.17", release: "11.17", asset: "wine-devel-11.17-osx64.tar.xz"),
         WineBuildDownload(
             buildID: "winehq-staging-11.17", release: "11.17", asset: "wine-staging-11.17-osx64.tar.xz"),
@@ -63,7 +65,12 @@ final class WineBuilds {
 
     private let folder: URL
 
-    init(installFolder: URL = WineBuilds.installFolder) { folder = installFolder }
+    private let temporaryDirectory: URL
+
+    init(installFolder: URL = WineBuilds.installFolder, temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
+        folder = installFolder
+        self.temporaryDirectory = temporaryDirectory
+    }
 
     var isBusy: Bool {
         states.values.contains { state in
@@ -129,7 +136,7 @@ final class WineBuilds {
             defer { try? FileManager.default.removeItem(at: archive) }
 
             states[build.id] = .unpacking
-            let app = try unpack(archive, release: build.release)
+            let app = try await unpack(archive, for: build)
             states[build.id] = nil
             AppLog.note("unpacked \(build.asset) into \(app.path(percentEncoded: false))")
             return app
@@ -145,9 +152,16 @@ final class WineBuilds {
         states[build] = .downloading(fraction)
     }
 
+    func unpack(_ archive: URL, for build: WineBuildDownload) async throws -> URL {
+        if let expected = build.sha256 {
+            try await Digest.verifySHA256(of: archive, expected: expected, asset: build.asset)
+        }
+        return try unpack(archive, release: build.release)
+    }
+
     func unpack(_ archive: URL, release: String? = nil) throws -> URL {
         let files = FileManager.default
-        let staging = files.temporaryDirectory.appending(path: "notproton-wine-\(UUID().uuidString)")
+        let staging = temporaryDirectory.appending(path: "notproton-wine-\(UUID().uuidString)")
         try files.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: staging) }
 

@@ -190,6 +190,10 @@ static void probe_cases(void) {
     check(np_compat_probe_tool_layout(build_gate(0x68, 0x58), 0) == 0,
           "appid and install disagreeing about the shift is refused");
     check(g_tool_shift == 8, "a refused probe leaves the shift alone");
+    check(!np_compat_probe_tool_layout(build_gate(0xa8, 0xa0), 0),
+          "an entry larger than registration storage is refused");
+    check(!np_compat_probe_tool_layout(build_gate(0x58, 0x50), 0),
+          "a shrinking entry is not a supported layout");
 
     g_tool_shift = 0;
     check(np_compat_probe_tool_layout(0, 0) == 0, "no gate is refused");
@@ -222,6 +226,76 @@ static void oslist_cases(void) {
     g_tool_shift = 0;
     check(np_compat_probe_tool_layout(build_gate(0x68, 0x60), build_oslist(0x80, 0x78)) == 1,
           "the oslist pair is read by offset rather than by load order");
+}
+
+static const uint32_t yld_release[] = {
+    0xd10243ff, 0xa9036ffc, 0xa90467fa, 0xa9055ff8, 0xa90657f6, 0xa9074ff4, 0xa9087bfd, 0x910203fd,
+    0xaa0103f4, 0xaa0003f3, 0xf0007fe8, 0xf9401508, 0xb9400108, 0x340000e8, 0x900077c0, 0x91140c00,
+    0x9100a3e2, 0x52800081, 0x9430d72a, 0x14000002, 0xd2800000, 0xaa1403f5, 0xf8440ea8, 0xf90017e0,
+};
+static const uint32_t yld_beta[] = {
+    0xd10243ff, 0xa9036ffc, 0xa90467fa, 0xa9055ff8, 0xa90657f6, 0xa9074ff4, 0xa9087bfd, 0x910203fd,
+    0xaa0103f4, 0xaa0003f3, 0xb0008208, 0xf9429d08, 0xb9400108, 0x340000e8, 0xd00079a0, 0x913b3400,
+    0x9100a3e2, 0x52800081, 0x9431a16b, 0x14000002, 0xd2800000, 0xaa1403f5, 0xf8448ea8, 0xf90017e0,
+};
+static uint32_t yld_code[64];
+
+static uintptr_t yld_from(const uint32_t *words, size_t n) {
+    for (int i = 0; i < 64; i++) yld_code[i] = NOP;
+    memcpy(yld_code, words, n * sizeof(*words));
+    return (uintptr_t)yld_code;
+}
+
+static void head_shift_cases(void) {
+    g_tool_shift = 8;
+    g_head_shift = 0;
+    check(np_compat_probe_head_shift(yld_from(yld_release, 24)) == 1 && g_head_shift == 0,
+          "a client with the name at +0x40 keeps the head in place");
+    check(np_compat_tool_off(COMPAT_TOOL_NAME_OFF) == 0x40, "the name stays at +0x40");
+
+    g_tool_shift = 16;
+    check(np_compat_probe_head_shift(yld_from(yld_beta, 24)) == 1 && g_head_shift == 8,
+          "a client that loads the name from +0x48 moves the head by 8");
+    check(np_compat_tool_off(COMPAT_TOOL_NAME_OFF) == 0x48, "the name follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_GATE_FLAGS_OFF) == 0x2c, "the gate flags follow the head");
+    check(np_compat_tool_off(COMPAT_TOOL_FLAGS_OFF) == 0x30, "the no-app flag follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_PRIORITY_OFF) == 0x40, "the priority follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF) == 0x58, "the display name follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF) == 0x68, "install keeps the tail shift");
+    check(np_compat_tool_off(0x20) == 0x20, "a field ahead of the head stays");
+
+    g_tool_shift = 0;
+    g_head_shift = 0;
+    check(np_compat_probe_head_shift(yld_from(yld_beta, 24)) == 0 && g_head_shift == 0,
+          "a head that moved further than the tail is refused");
+
+    g_tool_shift = 16;
+    check(np_compat_probe_head_shift(yld_from(yld_beta, 21)) == 0 && g_head_shift == 0,
+          "no name load is refused");
+    check(np_compat_probe_head_shift(0) == 0, "no function is refused");
+    g_tool_shift = 0;
+    uint8_t tool[COMPAT_TOOL_STRIDE] = {0};
+    *(const char **)(tool + COMPAT_TOOL_NAME_OFF) = "notproton";
+    check(np_compat_tool_name(tool) == NULL, "a failed probe cannot read a plausible baseline name");
+    check(np_compat_probe_head_shift(yld_from(yld_release, 24)) == 1 &&
+          np_compat_tool_name(tool) != NULL, "a verified zero shift permits name reads");
+}
+
+static void unreadable_name_cases(void) {
+    static uint8_t mgr[0x400];
+    uint8_t *entries = calloc(2, np_compat_tool_stride());
+    *(uint8_t **)(mgr + COMPAT_MANAGER_TOOL_ARRAY_OFF) = entries;
+    *(uint32_t *)(mgr + COMPAT_MANAGER_TOOL_COUNT_OFF) = 2;
+    *(const char **)(entries + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) = "notproton";
+    check(find_tool(mgr, "notproton") == entries, "list is valid before an in-place change");
+    *(uint64_t *)(entries + np_compat_tool_stride() + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) =
+        0x7600000000ULL;
+    g_layout_bad = 0;
+    check(!np_compat_tool_name(entries + np_compat_tool_stride()), "a direct unreadable name is refused");
+    check(find_tool(mgr, "notproton") == NULL, "a list with an unreadable name is not walked");
+    check(np_compat_tool_name(entries) == NULL, "and no name is read from it afterwards");
+    g_layout_bad = 0;
+    free(entries);
 }
 
 static void enabled_cases(void) {
@@ -296,6 +370,18 @@ static void manager_cases(void) {
     check(np_compat_registered_tool(mgr) == entries + 2 * np_compat_tool_stride(),
           "the walk steps by the live stride rather than the baseline");
     g_tool_shift = 0;
+
+    // Steam 1797451042: the name moved by eight bytes, the stride by sixteen.
+    check(np_compat_probe_tool_layout(build_gate(0x70, 0x68), build_oslist(0x80, 0x88)) == 1,
+          "Steam 1797451042 installation layout");
+    check(np_compat_probe_head_shift(yld_from(yld_beta, 24)), "verify the moved name field");
+    mgr = build_manager(2, -1);
+    uint8_t *disk = entries + 0x140;
+    *(const char **)(disk + 0x48) = "isotope-proton";
+    check(find_tool(mgr, "isotope-proton") == disk,
+          "Steam 1797451042 finds Isotope from disk instead of registering it again");
+    g_tool_shift = 0;
+    check(np_compat_probe_head_shift(yld_from(yld_release, 24)), "restore the original layout");
 }
 
 #define REGISTRATION_CLIENT_SHIFT 8
@@ -308,7 +394,13 @@ static int partial_paths;
 static void stub_register_tool(void *mgr, void *source) {
     uint8_t *tool = source;
     uint32_t *count = (uint32_t *)((uint8_t *)mgr + COMPAT_MANAGER_TOOL_COUNT_OFF);
+    if (*count > np_compat_manager_tools_max() ||
+        (*count && !*(uint8_t **)((uint8_t *)mgr + COMPAT_MANAGER_TOOL_ARRAY_OFF))) {
+        registration_calls++;
+        return;
+    }
     uint8_t *copy = entries + (*count)++ * np_compat_tool_stride();
+    *(uint8_t **)((uint8_t *)mgr + COMPAT_MANAGER_TOOL_ARRAY_OFF) = entries;
     registration_calls++;
     for (size_t i = 0; i < sizeof(registration_paths) / sizeof(*registration_paths); i++) {
         if (partial_paths && i % 2) continue;
@@ -330,7 +422,7 @@ static void registration_case(int shift, int mode) {
     g_tool_shift = shift;
     g_tools = tools;
     g_tool_count = mode == 4 ? 0 : 2;
-    int existing = mode == 1 ? 2 : mode == 2 ? 1 : 0;
+    int existing = mode == 1 ? 2 : (mode == 2 || mode == 7) ? 1 : 0;
     fail_calloc = mode == 3;
     missing_allocator = mode == 5;
     partial_paths = mode == 6;
@@ -342,13 +434,39 @@ static void registration_case(int shift, int mode) {
         if (i < existing)
             *(const char **)(entries + i * np_compat_tool_stride() + COMPAT_TOOL_NAME_OFF) = tools[i].name;
     }
+    if (mode == 7)
+        *(uint64_t *)(entries + COMPAT_TOOL_NAME_OFF) = 0x7600000000ULL;
+    if (mode == 8) {
+        check(!np_compat_probe_head_shift(yld_from(yld_beta, 21)), "missing name load is refused");
+        *(const char **)(entries + COMPAT_TOOL_NAME_OFF) = tools[0].name;
+        check(!np_compat_tool_name(entries), "failed reprobe disables direct name reads");
+    }
+    if (mode == 9 || mode == 10)
+        *(uint8_t **)(manager + COMPAT_MANAGER_TOOL_ARRAY_OFF) = NULL;
+    if (mode == 10) *(uint32_t *)(manager + COMPAT_MANAGER_TOOL_COUNT_OFF) = 1;
+    if (mode == 11)
+        *(uint32_t *)(manager + COMPAT_MANAGER_TOOL_COUNT_OFF) = np_compat_manager_tools_max() + 1;
+    if (mode == 13) build_manager(1, -1);
+    if (mode == 12) {
+        check(np_compat_probe_tool_layout(build_gate(0x70, 0x68), build_oslist(0x80, 0x88)) &&
+              np_compat_probe_head_shift(yld_from(yld_beta, 24)), "verify both Steam 1797451042 shifts");
+        snprintf(tools[0].name, sizeof tools[0].name, "isotope-proton");
+        build_manager(2, -1);
+        *(const char **)(entries + 0x48) = tools[0].name;
+        *(const char **)(entries + 0x140 + 0x48) = tools[1].name;
+    }
     track_registration = 1;
     np_compat_register_crossover(NULL);
     np_compat_register_crossover(manager);
     check(buffer_allocations == 0, "registration waits for a manager and function");
     np_compat_set_register_fn((uintptr_t)stub_register_tool);
     np_compat_register_crossover(manager);
-    int expected = fail_calloc ? 0 : g_tool_count - existing;
+    if (mode == 7) check(!registration_calls, "unreadable list is not a registration miss");
+    if (mode == 8) check(!registration_calls, "failed head probe blocks registration on an empty list");
+    if (mode == 10 || mode == 11) check(!registration_calls, "invalid lists must not register a tool");
+    if (mode == 12) check(!registration_calls, "do not register a second copy of Isotope");
+    if (mode == 13) check(!registration_calls, "an unnamed entry is not evidence of a missing tool");
+    int expected = fail_calloc || mode == 7 || mode == 8 || mode >= 10 ? 0 : g_tool_count - existing;
     check(registration_calls == expected, "only missing tools are registered");
     check(registration_buffer == NULL, "the temporary entry buffer is freed");
     check(buffer_frees == buffer_successes, "each successful allocation is freed once");
@@ -377,7 +495,8 @@ static void registration_case(int shift, int mode) {
 static void registration_cases(void) {
     const int shifts[] = {0, 8, 64};
     for (size_t i = 0; i < sizeof(shifts) / sizeof(*shifts); i++) {
-        for (int mode = 0; mode < 7; mode++) {
+        for (int mode = 0; mode < 14; mode++) {
+            if (mode == 12 && i != 0) continue;
             fflush(NULL);
             pid_t child = fork();
             if (child == 0) {
@@ -466,6 +585,10 @@ static void tool_list_cases(void) {
 
 static void tool_launch_cases(void) {
     static const char *tool[] = {
+        "'/Users/test/Library/Application Support/Steam/compatibilitytools.d/isotope-proton/.'/run waitforexitandrun '/g/game.exe'",
+        "NOTPROTON_DXMT=1 '/tools/compatibilitytools.d/isotope-proton'/run waitforexitandrun '/g/game.exe'",
+        "A='two words' '/tools/compatibilitytools.d/isotope-proton-test/.'/run waitforexitandrun '/g/Game 64.exe'",
+        "A=1 '/tools/compatibilitytools.d/isotope-test/.'/run run '/g/game.exe'",
         "'/tools/compatibilitytools.d/notproton/.'/run waitforexitandrun  '/g/game.exe'",
         "A=1 '/tools/compatibilitytools.d/notproton-26.3/.'/run waitforexitandrun  '/g/game.exe' -x",
         "'/tools/compatibilitytools.d/notproton-fex-rosetta/.'/run run ",
@@ -473,6 +596,10 @@ static void tool_launch_cases(void) {
         "'/Volumes/Ext/Steam/compatibilitytools.d/notproton/.'/run waitforexitandrun '/g/game.exe'",
     };
     static const char *native[] = {
+        "'/tools/compatibilitytools.d/isotope-proton-other/.'/run waitforexitandrun '/g/game.exe'",
+        "'/tools/compatibilitytools.d/isotope-proton-test2'/run run '/g/game.exe'",
+        "'/tools/compatibilitytools.d/isotope-test/sub/.'/run run '/g/game.exe'",
+        "'/tools/compatibilitytools.d/isotope-proton'/runner run '/g/game.exe'",
         "'/g/Game.app' -windowed",
         "'/g/Game.app/Contents/MacOS/Game'",
         "'/tools/compatibilitytools.d/proton-other/.'/run waitforexitandrun '/g/game.exe'",
@@ -499,6 +626,72 @@ static int put(const char *dir, const char *name, const char *text) {
 
 static int exists(const char *path) {
     return access(path, F_OK) == 0;
+}
+
+static int file_matches(const char *path, const char *expected) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    size_t size = strlen(expected);
+    char *bytes = malloc(size + 1);
+    int ok = bytes && fread(bytes, 1, size + 1, f) == size && !ferror(f) && memcmp(bytes, expected, size) == 0;
+    free(bytes);
+    fclose(f);
+    return ok;
+}
+
+static void launcher_ownership_cases(void) {
+    char official[] = "isotope-proton\twinehq-staging-11.18\trosetta\tIsotope";
+    char trial[] = "isotope-proton-test\twinehq-staging-11.18\trosetta\tIsotope";
+    char wrong[] = "isotope-proton\twinehq-11.18\trosetta\tIsotope";
+    tool_entry_t profile;
+    check(!parse_tool_line(trial, &profile) && !parse_tool_line(wrong, &profile), "no test profile or wrong runner registration");
+    if (!parse_tool_line(official, &profile)) {
+        check(0, "Isotope tool list row accepted");
+    } else {
+        char dir[] = "out/isotope.XXXXXX", path[768], declaration[512];
+        if (!mkdtemp(dir)) { check(0, "create Isotope fixture"); return; }
+        snprintf(profile.dir, sizeof(profile.dir), "%s/%s", dir, profile.name);
+        check(write_tool(&profile) == 0, "register Isotope");
+        snprintf(path, sizeof(path), "%s/compatibilitytool.vdf", profile.dir);
+        snprintf(declaration, sizeof(declaration), TOOL_DECLARATION_FMT, "isotope-proton", "Isotope");
+        check(file_matches(path, declaration), "official Steam profile display");
+        snprintf(path, sizeof(path), "%s/run", profile.dir);
+        check(file_matches(path, RUN_SCRIPT), "official launcher matches embedded script");
+        remove_unlisted_tools(dir);
+        check(!exists(profile.dir), "retired official profile is removed");
+        rmdir(dir);
+    }
+    char root[] = "out/compatcheck-launcher.XXXXXX";
+    if (!mkdtemp(root)) {
+        check(0, "create launcher fixture");
+        return;
+    }
+    tool_entry_t tool = { .name = "notproton-winehq-staging-11.18", .build = "winehq-staging-11.18",
+                          .flavor = "rosetta", .display = "WineHQ" };
+    snprintf(tool.dir, sizeof(tool.dir), "%s/%s", root, tool.name);
+    mkdir(tool.dir, 0755);
+    char run[768], other[768];
+    snprintf(run, sizeof(run), "%s/run", tool.dir);
+    snprintf(other, sizeof(other), "%s/other", root);
+    const char *custom = "#!/bin/sh\nexec my-wine\n";
+    struct stat st;
+    put(tool.dir, "run", custom);
+    check(write_tool(&tool) != 0, "a tool name alone does not confer launcher ownership");
+    check(file_matches(run, custom), "keep a user's WineHQ script");
+    unlink(run);
+    put(root, "other", custom);
+    symlink("../other", run);
+    check(write_tool(&tool) != 0, "a linked WineHQ launcher is refused");
+    check(file_matches(other, custom), "linked destination is unchanged");
+    unlink(run);
+    unlink(other);
+    check(write_tool(&tool) == 0 && stat(run, &st) == 0 && (st.st_mode & 0111) &&
+          file_matches(run, RUN_SCRIPT), "Steam generates a missing WineHQ launcher");
+    put(tool.dir, "run", "#!/bin/sh\n# notproton CrossOver compatibility tool shim\nstale\n");
+    check(write_tool(&tool) == 0 && file_matches(run, RUN_SCRIPT),
+          "Steam regenerates a marked launcher");
+    remove_tool(root, tool.name);
+    rmdir(root);
 }
 
 static void stale_tool_cases(void) {
@@ -821,11 +1014,14 @@ int main(void) {
     concurrent_fallback_cases();
     probe_cases();
     oslist_cases();
+    head_shift_cases();
+    unreadable_name_cases();
     enabled_cases();
     manager_cases();
     registration_cases();
     tool_list_cases();
     tool_launch_cases();
+    launcher_ownership_cases();
     stale_tool_cases();
     installed_fn_cases();
     shortcut_probe_cases();

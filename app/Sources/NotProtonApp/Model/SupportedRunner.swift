@@ -93,7 +93,10 @@ struct InstalledTool: Sendable, Hashable, Identifiable {
 enum SupportedRunners {
 
     // First entry is what windows-only games get when Steam has no mapping.
+    static let isotopeName = "isotope-proton"
+    static let isotopeBuild = "winehq-staging-11.18"
     static let toolPreference = [
+        isotopeName,
         legacyToolName, "notproton-winehq", "notproton-winehq-staging", "notproton-winehq-11.18",
         "notproton-winehq-staging-11.18", "notproton-winehq-11.17", "notproton-winehq-staging-11.17",
         "notproton-winehq-11.16", "notproton-winehq-staging-11.16", "notproton-winehq-staging-11.9",
@@ -121,7 +124,7 @@ enum SupportedRunners {
         case .build(let id): id
         case .nobody: nil
         }
-        let served: [InstalledTool] = all.filter { installed.contains($0.id) }.flatMap {
+        var served: [InstalledTool] = all.filter { installed.contains($0.id) }.flatMap {
             (build: RunnerBuild) -> [InstalledTool] in
             build.tools.enumerated().map { (index: Int, tool: CompatTool) -> InstalledTool in
                 let name = build.id == holder && index == 0 ? legacyToolName : tool.name
@@ -130,6 +133,11 @@ enum SupportedRunners {
                 )
             }
         }.filter { $0.tool.flavor != CompatTool.Flavor.fex || fexAvailable || kept.contains($0.name) }
+        // Keep the versioned tool available for existing Steam mappings.
+        if installed.contains(isotopeBuild) {
+            served.append(InstalledTool(tool: CompatTool(name: isotopeName, flavor: .rosetta, display: "Isotope"),
+                                        build: isotopeBuild))
+        }
         func rank(_ tool: InstalledTool) -> Int {
             toolPreference.firstIndex(of: tool.name) ?? toolPreference.count
         }

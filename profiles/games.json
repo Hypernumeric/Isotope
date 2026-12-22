@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "games": [
+    {
+      "appid": 816090,
+      "runner": "winehq-staging-11.18",
+      "optimize": { "renderer": "dxmt" },
+      "legacyFallback": "deathwing-dxmt-816090",
+      "audio": { "dll": "xaudio2_7", "policy": "native-then-builtin" }
+    },
+    {
+      "appid": 2272360,
+      "runner": "winehq-staging-11.18",
+      "optimize": { "renderer": "dxmt" },
+      "legacyFallback": "dow4-dxmt-2272360",
+      "audio": null
+    }
+  ]
+}
