@@ -29,7 +29,7 @@ struct DXMTVariant {
         return String(localized: "The DXMT driver is missing. To enable the shared DXMT runtime, use an app build that includes the driver and run setup again.")
     }
 
-    // Version directories are immutable. Never adopt or remove an existing tree.
+    // Normal setup is create-only. Only a verified update may exchange a complete version.
     func prepare(_ build: RunnerBuild, runners: URL, bridge: URL) throws -> Bool {
         guard build.id == Self.buildID else { return false }
         let fm = FileManager.default
@@ -92,6 +92,82 @@ struct DXMTVariant {
         return renamex_np(staging.path, destination.path, UInt32(RENAME_EXCL)) == 0
     }
 
+    // An ordinary prepare never replaces a variant. Only a locked app update can
+    // migrate a previously installed runtime, while the old bridge still proves
+    // which files belong to it. An interrupted update may already have swapped.
+    static func version(in runners: URL) -> URL {
+        runners.deletingLastPathComponent().appending(path: "variants/\(buildID)/dxmt-v0.80")
+    }
+
+    func installedVersion(in runners: URL) throws -> URL? {
+        let support = runners.deletingLastPathComponent()
+        let variants = support.appending(path: "variants")
+        let version = Self.version(in: runners)
+        for dir in [support, variants, variants.appending(path: Self.buildID), version] {
+            var info = stat()
+            if lstat(dir.path, &info) != 0 {
+                if errno == ENOENT { return nil }
+                throw stale(dir)
+            }
+            guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid() else { throw stale(dir) }
+        }
+        return version
+    }
+
+    func updateBridge(_ build: RunnerBuild, runners: URL, bridge: URL, payload: BridgePayload.Located,
+                      recorded: Bool, checkIdle: () throws -> Void) throws {
+        guard build.id == Self.buildID, let version = try installedVersion(in: runners) else { return }
+        let fm = FileManager.default
+        let parent = version.deletingLastPathComponent()
+        let root = version.appending(path: "CrossOver")
+        let stock = SupportPaths.clonedRoot(forBuild: build.id, runners: runners)
+        let incoming = parent.appending(path: ".bridge-\(UUID().uuidString)")
+        try fm.createDirectory(at: incoming, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: incoming) }
+        _ = try BridgePayload.stage(located: payload, bridge: incoming)
+        if (try? current(root, build: build, bridge: incoming)) == true { return }
+
+        func verifyPrevious() throws {
+            guard recorded, try installedVersion(in: runners) == version,
+                  try fm.contentsOfDirectory(atPath: version.path) == ["CrossOver"],
+                  [runners, stock.deletingLastPathComponent()].allSatisfy(isDirectory), validLayout(stock),
+                  try current(root, build: build, bridge: bridge), try linksStayInside(root) else {
+                throw stale(version)
+            }
+            for path in Self.clients {
+                let previous = bridge.appending(path: path)
+                guard let hash = Digest.sha256IfPresent(previous),
+                      matches(stock.appending(path: "lib/wine/\(path)"), hash) else { throw stale(version) }
+            }
+        }
+        try verifyPrevious()
+        let backup = parent.appending(path: "dxmt-v0.80.backup-\(UUID().uuidString)")
+        try fm.createDirectory(at: backup, withIntermediateDirectories: false)
+        var swapped = false
+        defer { if !swapped { try? fm.removeItem(at: backup) } }
+        try RunnerInstaller.copyPayload(from: root, to: backup)
+        let candidate = backup.appending(path: "CrossOver")
+        guard validLayout(candidate) else { throw stale(version) }
+        for path in Self.clients {
+            let source = incoming.appending(path: path)
+            let target = candidate.appending(path: "lib/wine/\(path)")
+            guard isDirectory(source.deletingLastPathComponent()), type(source) == .typeRegular,
+                  type(target) == .typeRegular else { throw stale(version) }
+            try atomicReplace(target, from: source, step: SteamInstaller.step)
+        }
+        guard try current(candidate, build: build, bridge: incoming) else { throw stale(version) }
+        try verifyPrevious()
+        try checkIdle()
+        // A single same-volume exchange either keeps the old tree in place or
+        // leaves it intact at backup. Never clean up that backup after success.
+        guard renamex_np(backup.path, version.path, UInt32(RENAME_SWAP)) == 0 else { throw stale(version) }
+        swapped = true
+        AppLog.note("install: saved previous shared DXMT runtime at \(backup.path)")
+    }
+
+    private static let clients = (RunnerPatcher.windowsBuiltins + [(arch: "x86_64-unix", name: "lsteamclient.so")])
+        .map { "\($0.arch)/\($0.name)" }
+
     private func stale(_ directory: URL) -> StepFailure {
         StepFailure(step: String(localized: "Prepare shared DXMT runtime"),
             detail: String(localized: "The shared DXMT runtime at \(directory.path) is stale or invalid. It was left untouched. Move it aside and retry setup to rebuild it."))
@@ -108,10 +184,9 @@ struct DXMTVariant {
 
         // RunnerPatcher checks patched hashes but tolerates absent bridge inputs.
         // Require readable originals here and reject links even when bytes match.
-        for client in RunnerPatcher.windowsBuiltins + [(arch: "x86_64-unix", name: "lsteamclient.so")] {
-            let path = "\(client.arch)/\(client.name)"
+        for path in Self.clients {
             let source = bridge.appending(path: path)
-            guard isDirectory(bridge.appending(path: client.arch)), type(source) == .typeRegular,
+            guard isDirectory(source.deletingLastPathComponent()), type(source) == .typeRegular,
                   let expected = Digest.sha256IfPresent(source),
                   matches(wine.appending(path: path), expected) else { return false }
         }

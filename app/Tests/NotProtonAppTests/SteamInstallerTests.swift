@@ -111,6 +111,7 @@ struct SteamInstallerTests {
         calls: Calls = Calls(),
         stopped: Bool = false,
         running: Bool = false,
+        runningVariant: URL? = nil,
         recordBuild: Bool = true,
         verifyRunner: (RunnerBuild, URL) throws -> Void = { _, _ in }
     ) throws -> InstallOutcome {
@@ -135,7 +136,7 @@ struct SteamInstallerTests {
             compatTools: fixture.work.appending(path: "compatibilitytools.d"),
             lockFolder: fixture.work,
             modifications: fixture.modifications,
-            runnerIsRunning: { _ in running },
+            runnerIsRunning: { running || $0.path == runningVariant?.path },
             verifyRunner: verifyRunner,
             patchRunner: { _, _, _ in },
             stopClient: { _, onStopping in if stopped { onStopping() }; return stopped },
@@ -680,6 +681,96 @@ struct SteamInstallerTests {
                                             compatTools: work.appending(path: "compatibilitytools.d"),
                                             tools: tools, runners: runners)
         for f in files { #expect(try f.matches(), "mismatch: \(f.name)") }
+    }
+
+    // The driver is a local opt-in, not a CI or release dependency. Start with a
+    // real prepared runner and an already verified variant, not just a directory.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_PREPARED"] != nil))
+    func updatesSharedDXMTBridge() async throws {
+        let work = try scratchDirectory("install-shared")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: work) }
+        let f = try await fixture(into: work)
+        let env = ProcessInfo.processInfo.environment
+        let seed = URL(filePath: try #require(env["ISOTOPE_PREPARED"]))
+        let assets = URL(filePath: try #require(env["ISOTOPE_DXMT"]))
+        let build = try #require(SupportedRunners.build(id: "winehq-staging-11.18"))
+        let runners = f.support.appending(path: "runners")
+        let stock = SupportPaths.clonedRoot(forBuild: build.id, runners: runners)
+        let plugins = f.support.appending(path: "plugins")
+        let folder = f.support.appending(path: "variants/\(build.id)")
+        let shared = folder.appending(path: "dxmt-v0.80/CrossOver")
+        _ = try install(f, version: "1.2.1")
+        try fm.copyItem(at: seed.appending(path: "runners"), to: runners)
+        let driver = f.bridge.appending(path: "winemac-dxmt-11.18.so")
+        if !fm.fileExists(atPath: driver.path) {
+            try fm.copyItem(at: URL(filePath: try #require(env["ISOTOPE_DRIVER"])), to: driver)
+        }
+        try fm.createDirectory(at: plugins.appending(path: "dxmt"), withIntermediateDirectories: true)
+        for name in ["d3d10core.dll", "d3d11.dll", "dxgi.dll", "winemetal.dll"] {
+            try fm.copyItem(at: assets.appending(path: "x86_64-windows/\(name)"), to: plugins.appending(path: "dxmt/\(name)"))
+        }
+        try fm.copyItem(at: assets.appending(path: "x86_64-unix/winemetal.so"),
+                        to: plugins.appending(path: DXMTVariant.cachedMetal))
+        let clients = ["i386-windows/lsteamclient.dll", "x86_64-windows/lsteamclient.dll", "x86_64-unix/lsteamclient.so"]
+        for path in clients {
+            for dir in [stock.appending(path: "lib/wine"), f.bridge] {
+                try Data("previous \(path)".utf8).write(to: dir.appending(path: path), options: .atomic)
+            }
+        }
+        let variant = DXMTVariant.v080
+        try #require(try variant.prepare(build, runners: runners, bridge: f.bridge))
+        try #require(try variant.current(shared, build: build, bridge: f.bridge))
+        let busy = try #require(throws: StepFailure.self) {
+            try install(f, version: "1.2.2", runningVariant: shared.deletingLastPathComponent())
+        }
+        #expect(busy.detail.contains("is running"))
+        #expect(try variant.current(shared, build: build, bridge: f.bridge))
+        _ = try install(f, version: "1.2.2", verifyRunner: RunnerInstaller.verifyClone)
+        #expect(try variant.current(shared, build: build, bridge: f.bridge))
+        for path in clients {
+            let updated = try Data(contentsOf: f.bridge.appending(path: path))
+            #expect(updated != Data("previous \(path)".utf8))
+            #expect(try Data(contentsOf: stock.appending(path: "lib/wine/\(path)")) == updated)
+            #expect(try Data(contentsOf: shared.appending(path: "lib/wine/\(path)")) == updated)
+        }
+        // Run only the selector from the generated launcher; never start Wine.
+        let script = try String(contentsOf: InstallPayload.locate().run, encoding: .utf8)
+        let start = try #require(script.range(of: "\nCX_ROOT=\"$np_support/runners/crossover-$np_build/CrossOver\""))
+        let end = try #require(script.range(of: "\nexport CX_ROOT\n"))
+        try #require(start.lowerBound < end.upperBound)
+        let selector = String(script[start.lowerBound..<end.upperBound]) + "printf '%s' \"$CX_ROOT\""
+        func selected() throws -> String {
+            let result = try Shell.run("/bin/sh", ["-c", selector], environment: [
+                "PATH": "/usr/bin:/bin", "HOME": work.path, "np_tool_dir": work.appending(path: "compatibilitytools.d/isotope-proton").path,
+                "np_support": f.support.path, "np_build": build.id, "np_flavor": "rosetta", "verb": "waitforexitandrun",
+                "STEAM_COMPAT_DATA_PATH": work.appending(path: "steamapps/compatdata/31415926").path,
+            ])
+            try #require(result.succeeded, "\(result.stderr)")
+            return result.stdout
+        }
+        #expect(try selected() == shared.path)
+        let names = try fm.contentsOfDirectory(atPath: folder.path).sorted()
+        let backup = try #require(names.first { $0.hasPrefix("dxmt-v0.80.backup-") })
+        for path in clients {
+            let file = folder.appending(path: "\(backup)/CrossOver/lib/wine/\(path)")
+            #expect(try Data(contentsOf: file) == Data("previous \(path)".utf8))
+        }
+        let pending = try install(f, version: "1.2.3", recordBuild: false, verifyRunner: RunnerInstaller.verifyClone)
+        #expect(try fm.contentsOfDirectory(atPath: folder.path).sorted() == names)
+        // A late edit must fail before advancing either deployment record, even
+        // if the rest of the app passes its independent deployment check.
+        let record = DeploymentContent.record(beside: f.deployedVersion)
+        let receipt = try Data(contentsOf: record)
+        let version = try Data(contentsOf: f.deployedVersion)
+        let edited = shared.appending(path: "lib/wine/x86_64-unix/lsteamclient.so")
+        try Data("edited after install".utf8).write(to: edited, options: .atomic)
+        #expect(throws: StepFailure.self) {
+            try SteamInstaller.finish(pending, deployedVersion: f.deployedVersion, isCurrent: { _ in true })
+        }
+        #expect(try Data(contentsOf: record) == receipt)
+        #expect(try Data(contentsOf: f.deployedVersion) == version)
+        #expect(try selected() == stock.path)
     }
 
     @Test("Fonts a newer build no longer ships are removed")

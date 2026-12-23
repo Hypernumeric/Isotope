@@ -112,6 +112,53 @@ struct DXMTVariantTests {
         #expect(try !repeatSetup())
         #expect(try Data(contentsOf: mine) == bytes)
         #expect(try Data(contentsOf: loader) == bytes)
+
+        // A package update is a separate boundary from create-only runner setup.
+        let updated = Data("new bridge".utf8)
+        let resources = work.appending(path: "resources")
+        try fm.createDirectory(at: resources, withIntermediateDirectories: false)
+        for entry in BridgePayload.entries { try updated.write(to: resources.appending(path: entry.resource)) }
+        let payload = try BridgePayload.locate(root: resources)
+        let client = installed.appending(path: "x86_64-unix/lsteamclient.so")
+        let marker = version.appending(path: "CrossOver/unrelated")
+        try bytes.write(to: marker)
+        let parent = version.deletingLastPathComponent()
+        func update(_ recorded: Bool = true, idle: () throws -> Void = {}) throws {
+            try fixture.updateBridge(build, runners: runners, bridge: bridge, payload: payload,
+                                     recorded: recorded, checkIdle: idle)
+        }
+        #expect(throws: StepFailure.self) { try update() } // unknown sibling
+        try fm.removeItem(at: mine)
+        #expect(throws: StepFailure.self) { try update(false) }
+        try updated.write(to: client)
+        #expect(throws: StepFailure.self) { try update() }
+        try bytes.write(to: client)
+        let old = work.appending(path: "previous")
+        try fm.moveItem(at: version, to: old)
+        try fm.createSymbolicLink(at: version, withDestinationURL: old)
+        #expect(throws: StepFailure.self) { try update() }
+        try fm.removeItem(at: version)
+        try fm.moveItem(at: old, to: version)
+        let escape = installed.appending(path: "escape")
+        try fm.createSymbolicLink(at: escape, withDestinationURL: outside)
+        #expect(throws: StepFailure.self) { try update() }
+        try fm.removeItem(at: escape)
+        enum Busy: Error { case runner }
+        #expect(throws: Busy.self) { try update { throw Busy.runner } }
+        #expect(try Data(contentsOf: client) == bytes)
+        #expect(try fm.contentsOfDirectory(atPath: parent.path) == ["dxmt-v0.80"])
+        try update()
+        #expect(try Data(contentsOf: client) == updated)
+        #expect(try Data(contentsOf: marker) == bytes)
+        let installedNames = try fm.contentsOfDirectory(atPath: parent.path).sorted()
+        #expect(installedNames.count == 2)
+        let saved = try #require(installedNames.first { $0.hasPrefix("dxmt-v0.80.backup-") })
+        #expect(try Data(contentsOf: parent.appending(path: "\(saved)/CrossOver/lib/wine/x86_64-unix/lsteamclient.so")) == bytes)
+        // Simulate interruption immediately after exchange and before staging support.
+        try update()
+        _ = try BridgePayload.stage(located: payload, bridge: bridge)
+        #expect(try fixture.current(version.appending(path: "CrossOver"), build: build, bridge: bridge))
+        #expect(try fm.contentsOfDirectory(atPath: parent.path).sorted() == installedNames)
     }
 
     @Test func reportsStaleVariantAfterStockSetup() throws {

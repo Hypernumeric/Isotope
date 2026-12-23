@@ -39,6 +39,7 @@ struct InstallOutcome: Sendable {
     let signatureDatabases: Int
     let backedUpPlist: Bool
     let bridgeStaged: Int
+    let sharedBuild: RunnerBuild?
 }
 
 enum SteamInstaller {
@@ -117,12 +118,18 @@ enum SteamInstaller {
         let floor = try DeploymentContent.LauncherFloor(payload: payload, version: version, deployedVersion: deployedVersion)
         try DeploymentContent.checkLaunchers(tools, in: compatTools)
         func refuseRunningRunners() throws {
+            if let version = try DXMTVariant.v080.installedVersion(in: runners), runnerIsRunning(version) {
+                let id = DXMTVariant.buildID
+                throw StepFailure(step: step, detail: String(localized: "A game or Wine tool is running on build \(id). Quit it before updating Isotope."))
+            }
             for id in RunnerStore.clonedBuilds(in: runners) where runnerIsRunning(SupportPaths.runnerRoot(forBuild: id, runners: runners)) {
                 throw StepFailure(step: step, detail: String(localized: "A game or Wine tool is running on build \(id). Quit it before updating Isotope."))
             }
         }
         try refuseRunningRunners()
         let builds = RunnerStore.installedBuilds(in: runners)
+        let sharedBuild = try DXMTVariant.v080.installedVersion(in: runners) == nil ? nil
+            : builds.first { $0.id == DXMTVariant.buildID }
         for build in builds {
             try verifyRunner(build, SupportPaths.clonedRoot(forBuild: build.id, runners: runners))
         }
@@ -145,6 +152,10 @@ enum SteamInstaller {
                                    file: support.appending(path: "tools"), compatTools: compatTools)
 
         report(.stagingBridge)
+        if let sharedBuild {
+            try DXMTVariant.v080.updateBridge(sharedBuild, runners: runners, bridge: bridge, payload: bridgeLocated,
+                                              recorded: previousBuild != nil, checkIdle: refuseRunningRunners)
+        }
         let bridgeResult = try BridgePayload.stage(located: bridgeLocated, bridge: bridge)
         for build in builds {
             try patchRunner(build, SupportPaths.clonedRoot(forBuild: build.id, runners: runners), bridge)
@@ -217,7 +228,8 @@ enum SteamInstaller {
             build: build,
             signatureDatabases: payload.signatures.count,
             backedUpPlist: backedUp,
-            bridgeStaged: bridgeResult.staged.count
+            bridgeStaged: bridgeResult.staged.count,
+            sharedBuild: sharedBuild
         )
     }
 
@@ -226,7 +238,15 @@ enum SteamInstaller {
         deployedVersion: URL = SupportPaths.deployedVersion,
         isCurrent: (String) -> Bool = { DeploymentContent.current(version: $0) == .current }
     ) throws {
-        guard isCurrent(outcome.version) else {
+        let support = deployedVersion.deletingLastPathComponent()
+        let runners = support.appending(path: "runners")
+        func sharedIsCurrent() throws -> Bool {
+            guard let build = outcome.sharedBuild else { return true }
+            guard let version = try DXMTVariant.v080.installedVersion(in: runners) else { return false }
+            return try DXMTVariant.v080.current(version.appending(path: "CrossOver"), build: build,
+                                               bridge: support.appending(path: "bridge"))
+        }
+        guard isCurrent(outcome.version), try sharedIsCurrent() else {
             throw StepFailure(step: step,
                               detail: String(localized: "Installed content could not be verified. Refresh the Status view for the files that still need attention."))
         }
