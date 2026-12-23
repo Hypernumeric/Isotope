@@ -59,6 +59,10 @@ int main(int argc, char **argv) {
         fputs(NP_CX_PREFIX_ROW, stdout);
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "refresh") == 0) {
+        fputs(NP_LIBRARY_REFRESH, stdout);
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "migration") == 0) {
         fputs(NP_LAUNCH_MIGRATION, stdout);
         return 0;
@@ -79,7 +83,7 @@ int main(int argc, char **argv) {
         fputs(NP_LIBRARY_WINDOWS_SUMMARY, stdout);
         return 0;
     }
-    fputs("usage: emit component|statement|statement-ui[-data] [fallback [fex-tool...]]|migration|compat-hint|"
+    fputs("usage: emit component|statement|statement-ui[-data] [fallback [fex-tool...]]|migration|refresh|compat-hint|"
           "image-files-label|library-windows-hint|library-windows-summary|prefix-row|barrel-names\n",
           stderr);
     return 2;

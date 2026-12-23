@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <mach-o/loader.h>
 #include "../feats/compat.h"
+#include "../feats/webui.h"
 
 // Stubs for the compat layer, set by each test before calling a handler. The check owns
 // both sides, so what the handler includes and labels is under test, not the compat answers.
@@ -43,6 +44,7 @@ uint32_t np_compat_valid_platforms(void *mgr, uint32_t appid) {
     return stub_platforms_val;
 }
 
+bool np_compat_can_refresh(void *mgr, uint32_t appid) { return mgr && appid; }
 bool np_compat_would_force(void *mgr, uint32_t appid) {
     (void)mgr; (void)appid;
     return stub_would_force_val;
@@ -112,17 +114,19 @@ int np_webui_parse_into(uintptr_t message, const void *bytes, uint32_t len) {
 
 uintptr_t np_webui_registry(void) { return 1; }
 
-static const char *routes_seen[16];
-static uintptr_t   route_requests[16];
+static const char *routes_seen[NP_WEBUI_MAX_ROUTES];
+static uintptr_t   route_requests[NP_WEBUI_MAX_ROUTES];
+static int (*refresh_handler)(uintptr_t,uintptr_t);
 static int         route_count;
+static const char *refuse_route;
 
 int np_webui_register_route(const char *name, uintptr_t req, uintptr_t resp,
                             int (*handler)(uintptr_t, uintptr_t)) {
-    (void)resp; (void)handler;
-    if (route_count < 16) {
-        routes_seen[route_count] = name;
-        route_requests[route_count++] = req;
-    }
+    (void)resp;
+    if ((refuse_route && !strcmp(name, refuse_route)) || route_count >= NP_WEBUI_MAX_ROUTES) return 0;
+    if (!strcmp(name, "NotProton.RefreshIsotope#1")) refresh_handler = handler;
+    routes_seen[route_count] = name;
+    route_requests[route_count++] = req;
     return 1;
 }
 
@@ -830,8 +834,57 @@ static void routes_state_cases(void) {
         after &= specify >= 0 && at > specify;
         same &= at >= 0 && specify >= 0 && route_requests[at] == route_requests[specify];
     }
+    check(route_count == 10 && refresh_handler != NULL,
+          "all routes including Isotope refresh fit the dispatcher");
+    if (refresh_handler) {
+        reset();
+        stub_tool_for_app_name = "isotope-proton";
+        uintptr_t req = build_request(REQ_HAS_APPID, 17);
+        refresh_handler(req, (uintptr_t)response_buf);
+        check(last_map_appid == 17 && last_map_tool && !*last_map_tool, "Default stays implicit");
+        stub_app_mapping_val = "isotope-proton";
+        refresh_handler(req, (uintptr_t)response_buf);
+        check(last_map_appid == 17 && last_map_tool && !strcmp(last_map_tool, "isotope-proton"),
+              "explicit Isotope replays the selector");
+        last_map_tool = NULL;
+        stub_app_mapping_val = NP_COMPAT_TOOL_NONE;
+        refresh_handler(req, (uintptr_t)response_buf);
+        stub_app_mapping_val = "isotope-test";
+        refresh_handler(req, (uintptr_t)response_buf);
+        stub_app_mapping_val = NULL; stub_wildcard_val = "other";
+        refresh_handler(req, (uintptr_t)response_buf);
+        stub_wildcard_val = NULL; stub_would_force_val = 0;
+        refresh_handler(req, (uintptr_t)response_buf);
+        stub_would_force_val = 1; stub_tool_for_app_name = NULL;
+        refresh_handler(req, (uintptr_t)response_buf);
+        stub_tool_for_app_name = "isotope-proton";
+        refresh_handler(build_request(0, 0), (uintptr_t)response_buf);
+        refresh_handler(build_request(REQ_HAS_APPID, 0x80000001u), (uintptr_t)response_buf);
+        check(!last_map_tool, "opt-outs, other tools, native apps, missing runtime, defaults and shortcuts untouched");
+    }
     check(after, "every defaults route registers after SpecifyCompatTool");
     check(same, "every defaults route takes the SpecifyCompatTool request");
+
+    const char *required[] = { ROUTE_GET_COMPAT_TOOLS, ROUTE_SPECIFY_COMPAT_TOOL };
+    for (size_t i = 0; i < sizeof required / sizeof required[0]; i++) {
+        g_routes = NP_COMPATSVC_UNTRIED;
+        route_count = 0;
+        refresh_handler = NULL;
+        refuse_route = required[i];
+        np_compatsvc_register(NULL, 0, 0, 0);
+        check(np_compatsvc_routes() == NP_COMPATSVC_ABSENT && !refresh_handler,
+              "a refused selector route cannot leave automatic refresh active");
+    }
+    refuse_route = "NotProton.RefreshIsotope#1";
+    g_routes = NP_COMPATSVC_UNTRIED;
+    route_count = 0;
+    refresh_handler = NULL;
+    np_compatsvc_register(NULL, 0, 0, 0);
+    check(np_compatsvc_routes() == NP_COMPATSVC_READY && !refresh_handler && route_count == 9
+          && !strcmp(routes_seen[route_count-1], ROUTE_OPEN_LOG),
+          "refusing just automatic refresh keeps manual selection and prefix actions");
+    refuse_route = NULL;
+    route_count = 0;
 
     // The stable client: the page specifies the tool directly and the build carries no
     // CompatManager types at all.

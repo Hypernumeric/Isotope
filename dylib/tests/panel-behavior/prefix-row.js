@@ -1,5 +1,5 @@
 'use strict';
-// The rebuild row in the CrossOver panel, driven against a fake DOM, fake timers and a
+// The rebuild row in the compatibility panel, driven against a fake DOM, fake timers and a
 // fake route. Each step answers the row's next request the way the dylib would.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -14,9 +14,9 @@ class Node {
   replaceChildren(...n) { this.children = n; }
 }
 
-function world(states, startReply = '{"started":true}') {
+function world(states, startReply = '{"started":true}', lang = 'en') {
   const calls = [], timers = [], listeners = {};
-  const doc = { createElement: tag => new Node(tag), documentElement: { lang: 'en' } };
+  const doc = { createElement: tag => new Node(tag), documentElement: { lang } };
   const g = {
     document: doc, navigator: { language: 'en' },
     setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimeout: () => {},
@@ -47,6 +47,25 @@ function world(states, startReply = '{"started":true}') {
 const need = { needsRebuild: true, app: true, running: false, rebuild: '' };
 
 (async () => {
+  for (const [lang, prompt, backup, rebuild, done, log] of [
+    ['zh-CN', '切换到此兼容性工具需要重建游戏容器。现在重建吗？', '备份并重建游戏容器', '重建游戏容器',
+     '游戏容器已重建。原容器可在 Isotope 的“容器备份”中找到。', '打开日志'],
+    ['it-IT', 'Per passare a questo strumento di compatibilità devi ricostruire il prefisso. Procedere ora?',
+     'Esegui il backup e ricostruisci il prefisso', 'Ricostruisci prefisso',
+     'Prefisso ricostruito. Trovi l’originale in Isotope, nella sezione Backup dei prefissi.', 'Apri il log'],
+  ]) {
+    const w = world([need, { ...need, rebuild: 'setup' },
+      { needsRebuild: false, app: true, rebuild: 'done-backup' }], undefined, lang);
+    w.g.MSCXPrefixRow(w.row, 480); await w.settle(); await w.settle();
+    assert.deepEqual(w.texts(), [prompt]);
+    assert.deepEqual(w.buttons().map(b => b.textContent), [backup, rebuild]);
+    w.buttons()[0].onclick(); await w.settle(); await w.tick();
+    assert(w.calls.includes('NotProton.BackupAndRebuildPrefix#1'));
+    assert.deepEqual(w.texts(), [done]);
+    const error = world([{ ...need, rebuild: 'failed' }], undefined, lang);
+    error.g.MSCXPrefixRow(error.row, 480); await error.settle(); await error.settle();
+    assert.deepEqual(error.buttons().map(b => b.textContent), [log, backup, rebuild]);
+  }
   {
     const w = world([{ ...need, rebuild: 'copy' }, new Error('transport'), { rebuild: 'done' }]);
     w.g.MSCXPrefixRow(w.row, 480); await w.settle();
@@ -95,13 +114,13 @@ const need = { needsRebuild: true, app: true, running: false, rebuild: '' };
     await w.tick(); assert.equal(w.texts()[0], 'Finishing\u2026');
     assert.equal(w.timers.at(-1).ms, 500, 'it asks again every half second');
     await w.tick();
-    assert.deepEqual(w.texts(), ["Prefix rebuilt. A backup of the original is in NotProton's Prefixes view."]);
+    assert.deepEqual(w.texts(), ["Prefix rebuilt. Find the original in Isotope under Prefix Backups."]);
     const left = w.timers.length;
     w.g.MSCXPrefixRow(w.row, 480);
     assert.equal(w.timers.length, left, 'nothing polls once it is done');
     // The dylib reports done once, so the next answer is empty, and the row keeps saying done.
     w.listeners.mscxstate({ detail: 481 }); await w.settle();
-    assert.deepEqual(w.texts(), ["Prefix rebuilt. A backup of the original is in NotProton's Prefixes view."]);
+    assert.deepEqual(w.texts(), ["Prefix rebuilt. Find the original in Isotope under Prefix Backups."]);
   }
   {
     const w = world([need, { ...need, rebuild: 'setup' }, { needsRebuild: false, app: true, rebuild: 'done' },
@@ -139,7 +158,7 @@ const need = { needsRebuild: true, app: true, running: false, rebuild: '' };
   {
     const w = world([{ ...need, app: false }]);
     w.g.MSCXPrefixRow(w.row, 480); await w.settle(); await w.settle();
-    assert.deepEqual(w.texts(), ["Couldn't find the NotProton app. Move NotProton to Applications, open it and click Install again."]);
+    assert.deepEqual(w.texts(), ["Isotope could not be found. Open Isotope from Applications and check setup in Home."]);
     assert.equal(w.buttons().length, 0);
   }
   {

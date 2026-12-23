@@ -36,7 +36,7 @@ struct ProfileBackupPicker: View {
                 List(Self.sorted(entries), id: \.backupID, selection: $selection) { entry in
                     VStack(alignment: .leading) {
                         Text(entry.modified.formatted(date: .abbreviated, time: .shortened))
-                        Text("\(entry.profileCount) \(entry.profileCount == 1 ? "profile" : "profiles") · \(Self.shortened(entry.backupID))…")
+                        Text("\(entry.profileCount) \(entry.profileCount == 1 ? String(localized: "profile") : String(localized: "profiles")) · \(Self.shortened(entry.backupID))…")
                             .foregroundStyle(.secondary)
                     }
                 }

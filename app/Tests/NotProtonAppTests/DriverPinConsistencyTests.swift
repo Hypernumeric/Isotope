@@ -15,7 +15,7 @@ struct DriverPinConsistencyTests {
     private static let pins: [(path: String, pattern: String)] = [
         ("app/Sources/NotProtonApp/Model/DXMTVariant.swift", "driver:\\s*\"(\(hex))\""),
         ("dylib/feats/compat_run.sh", "(\(hex))\\s+x86_64-unix/winemac\\.so"),
-        ("Makefile", "pin=(\(hex))"),
+        ("Makefile", "(?m)^(?:override )?LOCAL_DRIVER_SHA256[ \\t]*:=[ \\t]*(\(hex))[ \\t]*$"),
         ("bridge/winemac-dxmt/link-release.sh", "winemac-dxmt-11\\.18\\.so\\\\n'\\s*(\(hex))"),
     ]
 
@@ -60,6 +60,26 @@ struct DriverPinConsistencyTests {
             #expect(found != nil, "\(pin.path) declares no driver pin")
             #expect(found == expected, "\(pin.path) pins \(found ?? "nothing"), manifest says \(expected)")
         }
+    }
+
+    @Test func stagingAndArchiveUseTheManifestPinEvenWithAMakeOverride() throws {
+        // Exercise the expanded recipes without staging files or running a build.
+        let make = Process()
+        make.currentDirectoryURL = Self.repoRoot
+        make.executableURL = URL(filePath: "/usr/bin/make")
+        let wrong = String(repeating: "0", count: 64)
+        make.arguments = ["-n", "app-payload-driver", "packagecheck", "LOCAL_DRIVER_SHA256=\(wrong)"]
+        make.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        let pipe = Pipe()
+        make.standardOutput = pipe
+        try make.run()
+        let commands = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        make.waitUntilExit()
+        try #require(make.terminationStatus == 0)
+        let expected = DXMTVariant.v080.driver
+        #expect(commands.contains("pin=\(expected);"))
+        #expect(commands.contains("--driver-sha256 \"\(expected)\""))
+        #expect(!commands.contains(wrong))
     }
 
     @Test func aDivergentPinInOneFileIsCaught() throws {

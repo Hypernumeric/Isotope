@@ -18,14 +18,13 @@ ok() { printf '  ok    %s\n' "$1"; }
 bad() { printf '  FAIL  %s\n         want [%s]\n         got  [%s]\n' "$1" "$2" "$3"; fails=$((fails + 1)); }
 is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "$2" "$3"; fi; }
 
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/isotope-launch.XXXXXXXX")
+T=$(cd -P "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/runner"
 printf 'a' > "$T/runner/a.so"
 printf 'b' > "$T/runner/b.so"
-log="$T/log"
-loader_root="$T/launchers"
-mkdir -p "$loader_root"
+log="$T/cloud.log"
 
 stage() {
   loader_app="$loader_root/$1.app"
@@ -55,6 +54,7 @@ echo '== Steam AutoCloud profile handoff =='
   dialog=$(sed -n '/^np_profile_dialog() {$/,/^}$/p' "$SRC")
   [ -n "$dialog" ] || { echo 'FAIL: missing gated profile dialog'; exit 1; }
   eval "$dialog"
+  # shellcheck disable=SC2329 # called from the extracted np_profile_dialog
   osascript() { printf '%s\n' "$@" > "$T/dialog-args"; cat >"$T/dialog-source"; echo 'Local copy'; }
   verb=run
   if np_profile_dialog cloud 9001 a.sav; then exit 1; fi
@@ -64,13 +64,14 @@ echo '== Steam AutoCloud profile handoff =='
   test "$(cat "$T/dialog-args")" = "$(printf '%s\n' - cloud 9001 'a b.sav')"
   grep -F 'buttons {"Cancel", "Cloud copy", "Local copy"} default button "Cancel" cancel button "Cancel"' "$T/dialog-source" >/dev/null || { echo 'FAIL conflict buttons'; exit 1; }
   grep -F 'Which copy would you like to keep?' "$T/dialog-source" >/dev/null || { echo 'FAIL friendly question'; exit 1; }
+  grep -F 'buttons {"Cancel", "Steam copy", "Local copy"} default button "Cancel" cancel button "Cancel"' "$T/dialog-source" >/dev/null || { echo 'FAIL unverified buttons'; exit 1; }
+  grep -F 'back up both copies, then replace the other copy with the one you choose. Steam may upload' "$T/dialog-source" >/dev/null || { echo 'FAIL conflict consequences'; exit 1; }
   game_name='Test: A & B'
   ok 'evaluator cannot prompt; game pass passes names as data'
 
-  T=$(cd -P "$T" && pwd -P)
   client_root="$T/Cloud Steam"; app_id=9001; export SteamUser=fixture
   WINEPREFIX="$T/steamapps/compatdata/$app_id/pfx"
-  account="$client_root/userdata/123/$app_id"; log="$T/cloud.log"
+  account="$client_root/userdata/123/$app_id"
   mkdir -p "$client_root/config" "$account/ac/WinAppDataLocal/Game" "$WINEPREFIX/drive_c/users"
   printf '"users"\n{\n"76561197960265851"\n{\n"AccountName" "fixture"\n}\n}\n' > "$client_root/config/loginusers.vdf"
   localroot="$WINEPREFIX/drive_c/users/$(id -un)/AppData/Local/Game"
@@ -79,7 +80,7 @@ echo '== Steam AutoCloud profile handoff =='
   printf '"Local AppData"="C:\\\\users\\\\%s\\\\AppData\\\\Local"\n' "$(id -un)" > "$WINEPREFIX/user.reg"
   printf old > "$account/ac/WinAppDataLocal/Game/a.sav"
   sha=$(shasum "$account/ac/WinAppDataLocal/Game/a.sav" | awk '{print $1}')
-  meta() { printf '"9001"\n{\n"%s"\n{\n"root" "3"\n"size" "3"\n"sha" "%s"\n"syncstate" "1"\n"persiststate" "0"\n}\n}\n' "$1" "$sha" > "$account/remotecache.vdf"; }
+  meta() { printf '"9001"\n{\n"%s"\n{\n"root" "%s"\n"size" "%s"\n"sha" "%s"\n"syncstate" "1"\n"persiststate" "0"\n}\n}\n' "$1" "${2:-3}" "${3:-3}" "$sha" > "$account/remotecache.vdf"; }
   meta Game/a.sav
   snap=$(np_cloud_sync prepare)
   test -n "$snap" && test "$(cat "$localroot/a.sav")" = old || exit 1
@@ -93,7 +94,8 @@ echo '== Steam AutoCloud profile handoff =='
   printf alt > "$syncroot/a.sav"
   if np_cloud_sync finish "$snap"; then exit 1; fi
   review=$(np_cloud_sync prepare)
-  case "$review" in review:*:"Test: A & B"*"Game Progress"*"a.sav"*"Your local save differs"*"Local copy"*"Cloud copy"*) ;; *) exit 1 ;; esac
+  case "$review" in review:*:steam:"Test: A & B"*"Game Progress"*"a.sav"*"Your local save differs"*"Local copy"*"Steam copy"*"sync not verified"*) ;; *) echo "FAIL unverified copy presented as Cloud"; exit 1 ;; esac
+  case "$review" in *'Cloud copy'*|*'your Steam Cloud save'*) echo 'FAIL unverified provenance'; exit 1 ;; esac
   test "$(cat "$localroot/a.sav")" = new && test "$(cat "$syncroot/a.sav")" = alt || exit 1
   ok 'concurrent change and conflict held for review'
   (
@@ -108,6 +110,9 @@ echo '== Steam AutoCloud profile handoff =='
     case "$(np_cloud_sync prepare)" in *"Cloud copy"*"3 bytes"*Newer) ;; *) exit 1 ;; esac
     touch -r "$localroot/Input.ini" "$syncroot/Input.ini"
     case "$(np_cloud_sync prepare)" in *Newer*) exit 1 ;; esac
+    meta Game/Input.ini 3 4
+    case "$(np_cloud_sync prepare)" in review:*:steam:*"Steam sync folder (sync not verified)"*) ;; *) echo 'FAIL size mismatch reported as verified'; exit 1 ;; esac
+    meta Game/Input.ini
     printf alt > "$syncroot/Input.ini"
     case "$(np_cloud_sync prepare)" in *"Steam sync folder (sync not verified)"*) ;; *) exit 1 ;; esac
     meta Game/other.dat
@@ -117,20 +122,54 @@ echo '== Steam AutoCloud profile handoff =='
     ok 'controls dates, sizes, both newer labels, ties and stale display refusal'
   )
   eval "$(sed -n '/^np_cloud_prepare() {$/,/^} # end cloud prepare$/p' "$SRC")"
-  np_cloud_decision() { echo Cancel; }
+  # Exercise the production selector all the way to the stubbed OS boundary.
+  (
+    eval "$(sed -n '/^np_cloud_decision() {$/,/^}$/p' "$SRC")"
+    np_cloud_prepare
+    test "$(sed -n '2p' "$T/dialog-args")" = steam
+    grep -F 'Steam copy' "$T/dialog-args" >/dev/null
+    test "$(cat "$syncroot/a.sav")" = new
+    printf old > "$syncroot/a.sav"
+    np_cloud_prepare
+    test "$(sed -n '2p' "$T/dialog-args")" = cloud
+    grep -F 'Cloud copy' "$T/dialog-args" >/dev/null
+    test "$(cat "$syncroot/a.sav")" = new
+    printf alt > "$syncroot/a.sav"
+  )
+  # shellcheck disable=SC2329 # called from the extracted np_cloud_prepare
+  np_cloud_decision() {
+    if [ "$fixture_choice" = stale ]; then
+      printf rev > "$localroot/a.sav"; echo 'Steam copy'
+    else
+      printf '%s\n' "$fixture_choice"
+    fi
+  }
+  fixture_choice=Cancel
   if np_cloud_prepare; then exit 1; fi
   test "$(cat "$localroot/a.sav")" = new
-  np_cloud_decision() { echo 'Local copy'; }
+  fixture_choice='Local copy'
   np_cloud_prepare
   test "$(cat "$syncroot/a.sav")" = new
   printf alt > "$syncroot/a.sav"
-  np_cloud_decision() { printf rev > "$localroot/a.sav"; echo 'Cloud copy'; }
+  fixture_choice=stale
+  : > "$log"
   if np_cloud_prepare; then exit 1; fi
+  grep -F 'Cloud review changed' "$log" >/dev/null
   test "$(cat "$localroot/a.sav")" = rev
-  np_cloud_decision() { echo 'Cloud copy'; }
+  fixture_choice='Cloud copy'
+  if np_cloud_prepare; then echo 'FAIL wrong button accepted for unverified Steam file'; exit 1; fi
+  test "$(cat "$localroot/a.sav")" = rev
+  fixture_choice='Steam copy'
   np_cloud_prepare
   test "$(cat "$localroot/a.sav")" = alt
-  ok 'cancel, both choices and stale review rejection'
+  printf old > "$syncroot/a.sav"
+  if np_cloud_prepare; then echo 'FAIL wrong button accepted for verified Cloud file'; exit 1; fi
+  test "$(cat "$localroot/a.sav")" = alt
+  fixture_choice='Cloud copy'
+  np_cloud_prepare
+  test "$(cat "$localroot/a.sav")" = old
+  printf alt > "$syncroot/a.sav"; printf alt > "$localroot/a.sav"
+  ok 'cancel, verified Cloud and unverified Steam choices, stale review rejection'
   printf '"accountid" "999"\n' > "$syncroot/steam_autocloud.vdf"
   if np_cloud_sync prepare; then exit 1; fi
   printf '"accountid" "123"\n' > "$syncroot/steam_autocloud.vdf"
@@ -147,7 +186,7 @@ echo '== Steam AutoCloud profile handoff =='
     review=$(np_cloud_sync prepare) || { cat "$log"; exit 1; }
     case "$review" in review:*:"Test: A & B"*"Game Progress"*"a.sav"*"Your local save differs"*"Local copy"*"Cloud copy"*) ;; *) exit 1 ;; esac
     test ! -e "$syncroot" && test "$(cat "$external/a.sav")" = old || exit 1
-    np_cloud_decision() { echo 'Local copy'; }
+    fixture_choice='Local copy'
     np_cloud_prepare
     cmp "$external/a.sav" "$localroot/a.sav"
     printf end > "$localroot/a.sav"
@@ -169,11 +208,99 @@ echo '== Steam AutoCloud profile handoff =='
     printf '"folder"="C:\\\\users\\\\%s\\\\%s"\n' "$(id -un)" "$win" >> "$WINEPREFIX/user.reg"
     syncfile="$WINEPREFIX/drive_c/users/steamuser/$sub/Game/a.sav"
     mkdir -p "${syncfile%/*}"; printf old > "$syncfile"
-    meta Game/a.sav
-    sed "s/\"root\" \"3\"/\"root\" \"$key\"/" "$account/remotecache.vdf" > "$T/changed"
-    cp "$T/changed" "$account/remotecache.vdf"
+    meta Game/a.sav "$key"
     test -n "$(np_cloud_sync prepare)"
     cmp "$syncfile" "$WINEPREFIX/drive_c/users/$(id -un)/$sub/Game/a.sav"
+    if [ "$key" = 2 ]; then (
+      # Substitute only the OS account home in this disposable launcher.
+      export FIXTURE_HOME="$T/fixture home"
+      eval "$(printf '%s\n' "$cloud_body" | sed 's/(getpwuid(\$<))\[7\]/$ENV{FIXTURE_HOME}/g')"
+      docs="$WINEPREFIX/drive_c/users/$(id -un)/Documents"
+      mkdir "$FIXTURE_HOME"; mv "$docs" "$FIXTURE_HOME/Documents"
+      ln -s "$FIXTURE_HOME/Documents" "$docs"
+      rm "$FIXTURE_HOME/Documents/Game/a.sav"
+      printf '"accountid" "123"\n' > "${syncfile%/*}/steam_autocloud.vdf"
+      mv "${syncfile%/*}/steam_autocloud.vdf" "$T/docs-marker"
+      if np_cloud_sync prepare; then exit 1; fi
+      mv "$T/docs-marker" "${syncfile%/*}/steam_autocloud.vdf"
+      marker="${syncfile%/*}/steam_autocloud.vdf"
+      printf '// "accountid" "123"\n"accountid" "invalid"\n' > "$marker"
+      if np_cloud_sync prepare; then echo 'FAIL commented account marker'; exit 1; fi
+      test ! -e "$FIXTURE_HOME/Documents/Game/a.sav"
+      printf '"accountid" "123"\n"AccountID" "invalid"\n' > "$marker"
+      if np_cloud_sync prepare; then echo 'FAIL ambiguous account marker'; exit 1; fi
+      test ! -e "$FIXTURE_HOME/Documents/Game/a.sav"
+      printf '"steam_autocloud.vdf"\r\n{\r\n\t"accountid"\t"123"\r\n}\r\n' > "$marker"
+      printf bad > "$syncfile"
+      if np_cloud_sync prepare; then exit 1; fi
+      test ! -e "$FIXTURE_HOME/Documents/Game/a.sav"
+      printf old > "$syncfile"
+      snap=$(np_cloud_sync prepare) || { echo 'FAIL standard Wine Documents link'; exit 1; }
+      test -n "$snap"; cmp "$syncfile" "$FIXTURE_HOME/Documents/Game/a.sav"
+      printf new > "$FIXTURE_HOME/Documents/Game/a.sav"
+      np_cloud_sync finish "$snap"; test "$(cat "$syncfile")" = new
+      backup_root="${WINEPREFIX%/*}/isotope-save-backups"
+      test "$(cat "$backup_root"/sync-*/"$(id -un)/Documents/Game/a.sav")" = new
+      printf alt > "$FIXTURE_HOME/Documents/Game/a.sav"
+      conflict=$(np_cloud_sync prepare)
+      case "$conflict" in review:*'a.sav'*) ;; *) exit 1 ;; esac
+      test "$(cat "$syncfile")" = new
+      test "$(cat "$FIXTURE_HOME/Documents/Game/a.sav")" = alt
+      # Prove the snapshot is current: only changing the link may fail it.
+      printf new > "$FIXTURE_HOME/Documents/Game/a.sav"
+      fresh=$(np_cloud_sync prepare); test "${#fresh}" = 64
+      np_cloud_sync finish "$fresh"
+      unlink "$docs"; ln -s "$FIXTURE_HOME" "$docs"
+      : > "$log"
+      if np_cloud_sync finish "$fresh"; then exit 1; fi
+      grep -F 'Unverified Wine Documents directory' "$log" >/dev/null
+      test "$(cat "$syncfile")" = new
+      unlink "$docs"; ln -s "$FIXTURE_HOME/Documents" "$docs"
+      (
+        # A nested save slot in a standard Wine Documents link (e.g. Dark Souls).
+        slot='Publisher/Game Name/12345/Save.sl2'
+        cache="$WINEPREFIX/drive_c/users/steamuser/Documents/$slot"
+        actual="$FIXTURE_HOME/Documents/$slot"
+        mkdir -p "${cache%/*}"; printf old > "$cache"
+        owner="${cache%/*}/steam_autocloud.vdf"
+        cp "$marker" "$owner"
+        meta "$slot" 2 4
+        if np_cloud_sync prepare; then echo 'FAIL bad size'; exit 1; fi
+        test ! -e "$actual"
+        meta "$slot" 2
+        snapshot=$(np_cloud_sync prepare); test "${#snapshot}" = 64
+        cmp "$cache" "$actual"
+        printf new > "$actual"
+        printf '"accountid" "789"\n' > "$owner"
+        if np_cloud_sync finish "$snapshot"; then echo 'FAIL changed owner'; exit 1; fi
+        test "$(cat "$cache")" = old
+        cp "$marker" "$owner"
+        ln "$actual" "$T/other-slot"
+        if np_cloud_sync finish "$snapshot"; then echo 'FAIL linked slot'; exit 1; fi
+        unlink "$T/other-slot"
+        conflict=$(np_cloud_sync prepare)
+        case "$conflict" in review:*'Game Progress'*'Save.sl2'*) ;; *) echo 'FAIL slot description'; exit 1 ;; esac
+        fixture_choice=Cancel
+        if np_cloud_prepare; then exit 1; fi
+        test "$(cat "$cache")" = old; test "$(cat "$actual")" = new
+        np_cloud_sync finish "$snapshot"
+        test "$(cat "$cache")" = new
+        set -- "$backup_root"/sync-*/"steamuser/Documents/$slot"
+        test "$#" = 2  # one before restore, one before the exit mirror
+        test "$(cat "$1")" = old; test "$(cat "$2")" = old
+        set -- "$backup_root"/sync-*/"$(id -un)/Documents/$slot"
+        test "$#" = 1; test "$(cat "$1")" = new
+        test "$(cat "${1%/"$(id -un)/Documents/$slot"}/steamuser/Documents/$slot")" = old
+        ok 'nested progress: verified restore, ownership, cancellation, exit and both backups'
+      )
+      meta Game/a.sav 2
+      mv "$FIXTURE_HOME/Documents/Game" "$FIXTURE_HOME/other"
+      ln -s "$FIXTURE_HOME/other" "$FIXTURE_HOME/Documents/Game"
+      if np_cloud_sync prepare; then exit 1; fi
+      unlink "$docs"; ln -s "$FIXTURE_HOME/other" "$docs"
+      if np_cloud_sync prepare; then exit 1; fi
+      ok 'standard Documents bridge, mirrored writes and rejected redirects'
+    ); fi
   done
   ok 'Documents, Roaming, Saved Games and LocalLow'
   meta ../escape
@@ -190,6 +317,7 @@ case "$launcher_body" in *loader_stage*|*loader_contents*|*loader_macos*|*loader
 is "WINELOADER points at the installed bundle" '  WINELOADER="$loader_app/Contents/MacOS/wine"' "$loader_line"
 
 echo '== Game Mode executable identity =='
+log="$T/log"
 (
   loader_root="$T/game mode"
   mkdir -p "$loader_root"
@@ -230,6 +358,8 @@ for pair in '.hack//G.U. Last Recode|hackG.U. Last Recode' '...|Steam Game' '//|
 done
 
 echo "== first launch =="
+loader_root="$T/launchers"
+mkdir -p "$loader_root"
 build "Game"
 is "bundle created" "Game.app|" "$(apps)"
 is "logged as updated" "launcher bundle updated" "$(cat "$log")"

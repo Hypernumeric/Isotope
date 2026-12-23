@@ -69,14 +69,14 @@ is "a prefix another clone updated runs and is claimed" "status=0
 last run by build 27.0.0.40921-fex (CrossOver Preview (FEX)),
 26.3.0.39832" "$(launch 26.3.0.39832 "$(mtime 27.0.0.40921-fex)" "")"
 is "a prefix no clone updated runs and is claimed" "status=0
-last run by build other (another version of CrossOver),
+last run by build other (another Wine build),
 26.3.0.39832" "$(launch 26.3.0.39832 1 "")"
 is "updates the user disabled say nothing, so the prefix is claimed" "status=0
 26.3.0.39832" "$(launch 26.3.0.39832 disable "")"
 
 clone 27.0.0.40921 202608211200
 is "a prefix either of two clones updated names neither" "status=0
-last run by build other (another version of CrossOver),
+last run by build other (another Wine build),
 26.3.0.39832" "$(launch 26.3.0.39832 "$(mtime 27.0.0.40921)" "")"
 
 echo "== prefixes with a record =="
@@ -136,15 +136,15 @@ arch_case() {
 		refuse_foreign_prefix
 	)
 }
-is "an architecture mismatch offers rebuilding" 'rebuild: This game needs its prefix rebuilt: Rosetta prefixes cannot be used with versions of CrossOver that run through FEX unless they are rebuilt.
+is "an architecture mismatch offers rebuilding" 'rebuild: This game needs its prefix rebuilt: Rosetta prefixes cannot be used with Wine builds that run through FEX unless they are rebuilt.
 
-Do you want to rebuild the prefix for CrossOver Preview 2026 10 15‑ARM64, running through FEX? Your save games will be preserved and not lost.' "$(arch_case aarch64-unix)"
-is "the build that set up the prefix is named" 'rebuild: This game needs its prefix rebuilt: This game'"'"'s prefix was last used by CrossOver 26.3, running through Rosetta. Rosetta prefixes cannot be used with versions of CrossOver that run through FEX unless they are rebuilt.
+Do you want to rebuild the prefix for CrossOver Preview 2026 10 15‑ARM64, running through FEX? Back up saves first. Only Backup & Rebuild Prefix keeps a copy of the old prefix.' "$(arch_case aarch64-unix)"
+is "the build that set up the prefix is named" 'rebuild: This game needs its prefix rebuilt: This game'"'"'s prefix was last used by CrossOver 26.3, running through Rosetta. Rosetta prefixes cannot be used with Wine builds that run through FEX unless they are rebuilt.
 
-Do you want to rebuild the prefix for CrossOver Preview 2026 10 15‑ARM64, running through FEX? Your save games will be preserved and not lost.' "$(arch_case aarch64-unix 'CrossOver 26.3')"
-is "a tool name's own arch suffix is not repeated" 'rebuild: This game needs its prefix rebuilt: This game'"'"'s prefix was last used by CrossOver Preview 2026 10 15‑ARM64, running through Rosetta. Rosetta prefixes cannot be used with versions of CrossOver that run through FEX unless they are rebuilt.
+Do you want to rebuild the prefix for CrossOver Preview 2026 10 15‑ARM64, running through FEX? Back up saves first. Only Backup & Rebuild Prefix keeps a copy of the old prefix.' "$(arch_case aarch64-unix 'CrossOver 26.3')"
+is "a tool name's own arch suffix is not repeated" 'rebuild: This game needs its prefix rebuilt: This game'"'"'s prefix was last used by CrossOver Preview 2026 10 15‑ARM64, running through Rosetta. Rosetta prefixes cannot be used with Wine builds that run through FEX unless they are rebuilt.
 
-Do you want to rebuild the prefix for CrossOver Preview 2026 10 15‑ARM64, running through FEX? Your save games will be preserved and not lost.' "$(arch_case aarch64-unix 'CrossOver 2026 10 15-ARM64 - Rosetta')"
+Do you want to rebuild the prefix for CrossOver Preview 2026 10 15‑ARM64, running through FEX? Back up saves first. Only Backup & Rebuild Prefix keeps a copy of the old prefix.' "$(arch_case aarch64-unix 'CrossOver 2026 10 15-ARM64 - Rosetta')"
 is "a matching architecture needs no rebuild" "" "$(arch_case x86_64-unix)"
 rebuild="$(extract run_rebuild)
 $(extract rebuild_prefix)"
@@ -240,7 +240,7 @@ is "and says another launch has the prefix" "Prefix rebuilt" "$(cat "$data/alert
 printf '%s' "$work/missing" > "$np_support/app-executable"
 rebuild_case 'Rebuild Prefix' 0 waitforexitandrun
 is "a moved or missing app stops the launch" 1 "$status"
-is "a missing app explains how to repair" "Couldn't find the NotProton app" "$(cat "$data/alerts")"
+is "a missing app explains how to repair" "Couldn't find Isotope" "$(cat "$data/alerts")"
 
 data=$(mktemp -d "$work/stopped.XXXXXX")
 printf 0 > "$data/status"
@@ -321,7 +321,7 @@ is "nothing is offered in the session that crashed" no "$([ -f "$data/offers" ] 
 session new-build "$crash_log" 5
 is "the next launch offers a rebuild for the selected tool" "This game may need its prefix rebuilt|Something appears to have gone wrong the last time you ran this game! Rebuilding the prefix may fix it.
 
-Rebuild your prefix for New Tool, running through Rosetta? Your save games will be preserved and not lost.|Launch Without Rebuilding" "$(cat "$data/offers")"
+Rebuild your prefix for New Tool, running through Rosetta? Back up saves first. Only Backup & Rebuild Prefix keeps a copy of the old prefix.|Launch Without Rebuilding" "$(cat "$data/offers")"
 is "the offer is made once per switch" none "$([ -f "$data/notproton-switch" ] && state || echo none)"
 session new-build "$crash_log" 5
 is "a crash after the offer is not offered again" 1 "$(grep -c "^This game may need" "$data/offers")"

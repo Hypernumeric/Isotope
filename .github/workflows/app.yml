@@ -1,24 +1,26 @@
 name: app
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 env:
+  ISOTOPE_DRIVER: ""
   DOBBY_COMMIT: "5dfc8546954ce3b3198132ab13fddb89ee92cdd7"
   FONT_TOOLS: "afdko==4.0.3 fonttools==4.66.1"
 
 jobs:
   build:
     name: full app build
-    runs-on: [self-hosted, macOS]
-    timeout-minutes: 30
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -95,20 +97,15 @@ jobs:
       - name: Build the fonts
         run: make fonts
 
-      - name: Stage the app payload
-        run: make app-payload
-
-      - name: Build the app
-        run: make app
-
-      - name: Check the minimum macOS version
-        run: make -s mincheck
+      - name: Build and verify the driver-free app before archiving
+        run: make app-zip
 
       - name: Check the translations
         run: make -s l10ncheck
 
       - name: Run the hermetic C suites
         run: |
+          node --version
           make -s sigcheck
           make -s callscheck
           make -s webpatch-fixtures
@@ -137,15 +134,19 @@ jobs:
           make -s seedcheck
 
       - name: Run the Swift tests
-        run: make -s app-tests
+        run: ISOTOPE_PACKAGED_APP="$PWD/out/Isotope.app" make -s app-tests
 
-      - name: Package the app bundle
+      # Verify the archive on this runner only. No binary distribution.
+      - name: Check the local archive
+        env:
+          CHECK_VERSION: ${{ inputs.version != '' }}
+          VERSION: ${{ inputs.version }}
         run: |
-          mkdir -p out/artifact
-          ditto -c -k --keepParent out/NotNotProton.app out/artifact/NotNotProton.zip
-
-      - name: Upload the app bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: NotNotProton
-          path: out/artifact
+          set -euo pipefail
+          extracted=$(mktemp -d "$RUNNER_TEMP/isotope-archive.XXXXXXXX")
+          ditto -x -k out/Isotope.zip "$extracted"
+          app="$extracted/Isotope.app"
+          actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+          test -n "$actual"
+          if [ "$CHECK_VERSION" = true ]; then test -n "$VERSION" && test "$actual" = "$VERSION" || exit 1; fi
+          make -s packagecheck APP_BUNDLE="$app"

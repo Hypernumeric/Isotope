@@ -8,10 +8,12 @@ import Testing
         #expect(Pane.status.symbol == "house")
     }
 
-    @Test func packagedReview() throws {
-        guard let payload = ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"] else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let url = URL(fileURLWithPath: payload).appendingPathComponent("games.json")
+    @Test(.enabled(if: PackagedFixture.hasPayload))
+    func packagedReview() throws {
+        let work = try scratchDirectory("packaged-review")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let dir = work.appending(path: "profiles")
+        let url = try PackagedFixture.payload().appending(path: "games.json")
         let session = ProfileEditorSession(store: ProfileStore(directory: dir), bundledDefault: url)
         #expect(Pane.allCases.contains(.profiles))
         #expect(!FileManager.default.fileExists(atPath: dir.path))

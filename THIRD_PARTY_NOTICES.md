@@ -26,7 +26,7 @@ work noted below.
 | steam-shim | port of `steam_helper` from Proton 9.0 | BSD-3-Clause | <https://github.com/ValveSoftware/Proton/tree/proton_9.0> | [LICENSE.steam-shim](LICENSE.steam-shim) |
 | JsonCpp | `steam-shim/jsoncpp.cpp`, `steam-shim/json/*.h` | public domain / MIT | <https://github.com/open-source-parsers/jsoncpp> | header in file |
 | cJSON | `vendor/cJSON.c`, `vendor/cJSON.h` | MIT | <https://github.com/DaveGamble/cJSON> | header in file |
-| Sparkle 2.10.0 | update framework embedded in the app bundle | MIT | <https://github.com/sparkle-project/Sparkle/releases/tag/2.10.0> | <https://github.com/sparkle-project/Sparkle/blob/2.10.0/LICENSE> |
+| Dobby | statically linked into the Steam integration library | Apache-2.0 | <https://github.com/jmpews/Dobby/tree/5dfc8546954ce3b3198132ab13fddb89ee92cdd7> | [license at the pinned revision](https://github.com/jmpews/Dobby/blob/5dfc8546954ce3b3198132ab13fddb89ee92cdd7/LICENSE) |
 | detour payloads | `Resources/detour2*.bin`, `detour32*.bin`, our code, built by `ntdll-patch/build.sh` and `build32.sh` | GPL-3.0 | `ntdll-patch/` | [LICENSE](LICENSE) |
 | fonts | sources in `fonts/`, built into the runtime fonts | SIL OFL 1.1 (Liberation, Noto, Source Han Sans); UmeFont license (Ume) | <https://github.com/ValveSoftware/Proton> | per family in `fonts/*/`, build files in [LICENSE.fonts](LICENSE.fonts) |
 
@@ -52,9 +52,9 @@ it, including the source-obligation that comes with a modified LGPL library.
 
 **Engine builds this project pins**: WineHQ builds by Gcenx, LGPL-2.1-or-later,
 <https://github.com/Gcenx/macOS_Wine_builds>, and CrossOver 26.3.0 compiled from CodeWeavers' open
-source tree by the Barrel project, LGPL-2.1-or-later, <https://github.com/MrTuNNe/Barrel>. You
-download and install these yourself; the hashes this project verifies are listed in
-`SupportedRunner.swift`.
+source tree by the Barrel project, LGPL-2.1-or-later, <https://github.com/MrTuNNe/Barrel>. They are
+not part of the app. The app can download selected builds. See [WineBuilds.swift](app/Sources/NotProtonApp/Model/WineBuilds.swift)
+for the sources and `SupportedRunner.swift` for the supported versions.
 
 ## 4. Downloaded, never redistributed
 
@@ -75,15 +75,18 @@ are not redistributable by this project; pointing the app at a copy you own or d
 only way they are used. DXVK and DXMT are free software; if you install either, its license travels
 with the download, not with this repository.
 
-## 5. What this project's own choices guarantee
+## 5. Isotope build and distribution boundaries
 
-- **GPL-3.0 (our code)**: complete source in this repository, and every release builds from it.
-- **LGPL-2.1 (Wine)**: no Wine binary is conveyed. The patch is applied to your copy, on your
-  machine, and all patch inputs are published so the result is reproducible.
-- **Steamworks SDK License (lsteamclient)**: notices retained in `LICENSE.lsteamclient`; the port
-  is distributed under the same terms Valve granted the Proton project.
-- **BSD-3-Clause (steam-shim)**: copyright notice and conditions retained, no endorsement implied.
-- **MIT (Sparkle, cJSON, JsonCpp)**: notice retained with each component.
-- **OFL (fonts)**: each family's license stays with it in `fonts/`.
+- The app links Dobby from the revision in [the build workflow](.github/workflows/app.yml).
+  The build copies its Apache 2.0 license to `Contents/Resources/LICENSE.dobby`.
+- The upstream [Sparkle 2.10.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.0)
+  updater ([MIT](https://github.com/sparkle-project/Sparkle/blob/2.10.0/LICENSE)) is not in Isotope.
+- The optional Wine macOS driver for DXMT is a **local build input only**. Its
+  [source patches and build notes](bridge/winemac-dxmt/README.md) are included, not the
+  driver binary. Do not distribute it, a modified runner, or a bundle containing it.
+- This inventory is not a distribution approval. Before distributing binaries, review
+  the applicable terms, including the Steamworks SDK, the bridge and its headers,
+  the corresponding source for GPL/LGPL code, font licenses and attribution.
+  Retain the Valve notices; no Valve endorsement is implied.
 
-If something here is missing or misattributed, please open an issue.
+Report missing or incorrect credits in [Isotope issues](https://github.com/Hypernumeric/Isotope/issues).

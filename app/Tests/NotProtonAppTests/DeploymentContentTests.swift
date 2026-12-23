@@ -13,7 +13,7 @@ struct DeploymentContentTests {
         try fm.createDirectory(at: bridge, withIntermediateDirectories: true)
         let file = ValveFile(bridgePath: "nested/client", package: "fixture", innerPath: "client", sha256: "wrong")
         try GuidedSetup.checkExisting(root, files: [file])
-        for path in ["tools", "dylib.version", "bridge/nested/client"] {
+        for path in ["tools", "dylib.version", "bridge/nested/client", "bridge/winemac-dxmt-11.18.so"] {
             let item = root.appending(path: path)
             try fm.createDirectory(at: item.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data([42]).write(to: item)
@@ -39,7 +39,19 @@ struct DeploymentContentTests {
             signatureDatabase: nil, legacyCompatPresent: 0, legacyCompatExpected: 0, manifestProblem: nil)
         var state = StatusSnapshot(steam: .notInstalled, steamRunning: false, updateBlocked: false,
                                    crossOver: [source(wrong)], runner: .none, payload: payload)
+        #expect(GuidedSetup.plan(state, app: target) == nil)
+        state.setupGraphics = .wine
+        let standard = try #require(GuidedSetup.plan(state, app: target))
+        #expect(standard.graphics == .wine)
+        #expect(standard.confirmation.contains(target.path))
+        state.setupGraphics = .sharedDXMT
+        #expect(!standard.matches(state, app: target))
         let fresh = try #require(GuidedSetup.plan(state, app: target))
+        #expect(fresh.graphics == .sharedDXMT)
+        #expect(fresh.confirmation != standard.confirmation)
+        state.setupGraphics = .wine
+        #expect(!fresh.matches(state, app: target))
+        state.setupGraphics = .sharedDXMT
         #expect(fresh.wine == nil)
         state.crossOver.append(source(pinned))
         let reuse = try #require(GuidedSetup.plan(state, app: target))
@@ -60,6 +72,55 @@ struct DeploymentContentTests {
         #expect(!reuse.matches(state, app: target))
     }
 
+    @Test("Guided setup follows the packaged graphics capability and refuses changes",
+          .enabled(if: PackagedFixture.app != nil))
+    func guidedPackage() throws {
+        let app = try #require(PackagedFixture.app)
+        let shipped = try PackagedFixture.payload()
+        let expected: GuidedSetup.Graphics = PackagedFixture.expectsDriver ? .sharedDXMT : .wine
+        #expect(try GuidedSetup.graphics(in: shipped) == expected)
+        let approved = GuidedSetup(app: app, wine: nil, graphics: expected)
+        try approved.verifyPackage(shipped)
+        let stale = GuidedSetup(app: app, wine: nil, graphics: expected == .wine ? .sharedDXMT : .wine)
+        #expect(throws: StepFailure.self) { try stale.verifyPackage(shipped) }
+
+        let fm = FileManager.default
+        let work = try scratchDirectory("guided-package")
+        defer { try? fm.removeItem(at: work) }
+        let root = work.appending(path: "payload")
+        try fm.copyItem(at: shipped, to: root)
+        let bridge = root.appending(path: "bridge")
+        let driver = bridge.appending(path: "winemac-dxmt-11.18.so")
+        if expected == .sharedDXMT {
+            try fm.removeItem(at: driver)
+            #expect(throws: StepFailure.self) { try approved.verifyPackage(root) }
+        }
+        #expect(try GuidedSetup.graphics(in: root) == .wine)
+        try Data([1]).write(to: driver)
+        #expect(throws: StepFailure.self) { try GuidedSetup.graphics(in: root) }
+        try fm.removeItem(at: driver)
+        try fm.createSymbolicLink(at: driver, withDestinationURL: work.appending(path: "absent"))
+        #expect(throws: StepFailure.self) { try GuidedSetup.graphics(in: root) }
+        try fm.removeItem(at: driver)
+        let launcher = root.appending(path: "run")
+        try fm.removeItem(at: launcher)
+        try fm.createSymbolicLink(at: launcher, withDestinationURL: shipped.appending(path: "run"))
+        #expect(throws: StepFailure.self) { try GuidedSetup.graphics(in: root) }
+        try fm.removeItem(at: launcher)
+        try Data().write(to: launcher)
+        #expect(throws: StepFailure.self) { try GuidedSetup.graphics(in: root) }
+        try fm.removeItem(at: launcher)
+        try fm.copyItem(at: shipped.appending(path: "run"), to: launcher)
+        let required = bridge.appending(path: "steam.exe")
+        try fm.removeItem(at: required)
+        #expect(throws: StepFailure.self) { try GuidedSetup.graphics(in: root) }
+        try fm.createDirectory(at: required, withIntermediateDirectories: false)
+        #expect(throws: StepFailure.self) { try GuidedSetup.graphics(in: root) }
+        try fm.removeItem(at: bridge)
+        try fm.createSymbolicLink(at: bridge, withDestinationURL: shipped.appending(path: "bridge"))
+        #expect(throws: StepFailure.self) { try GuidedSetup.graphics(in: root) }
+    }
+
     @Test func guidedPreflight() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let bridge = root.appending(path: "bridge")
@@ -71,9 +132,14 @@ struct DeploymentContentTests {
             #expect(failure?.detail.contains("DXMT driver") == true)
             try Data("wrong".utf8).write(to: driver)
         }
-        if let path = ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"] {
-            let payload = URL(filePath: path)
-            try GuidedSetup.checkDriver(payload: payload)
+        if PackagedFixture.hasPayload {
+            let payload = try PackagedFixture.payload()
+            if PackagedFixture.expectsDriver {
+                try GuidedSetup.checkDriver(payload: payload)
+            } else {
+                #expect(try GuidedSetup.graphics(in: payload) == .wine)
+                #expect(throws: StepFailure.self) { try GuidedSetup.checkDriver(payload: payload) }
+            }
             try FileManager.default.removeItem(at: driver)
             try FileManager.default.createSymbolicLink(at: driver, withDestinationURL: payload.appending(path: "bridge/winemac-dxmt-11.18.so"))
             #expect(throws: StepFailure.self) { try GuidedSetup.checkDriver(payload: root) }

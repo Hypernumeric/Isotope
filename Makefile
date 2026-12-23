@@ -147,6 +147,10 @@ launchercheck: $(RUN_SCRIPT)
 	@if [ ! -f dylib/tests/launchercheck.sh ]; then $(call SKIP,launchercheck,dylib/tests/launchercheck.sh); exit 0; fi; \
 	sh dylib/tests/launchercheck.sh $(RUN_SCRIPT)
 
+.PHONY: logcheck
+logcheck: $(RUN_SCRIPT)
+	python3 dylib/tests/logcheck.py "$(RUN_SCRIPT)"
+
 .PHONY: mincheck
 mincheck:
 	@sh dylib/tests/mincheck.sh "$(APP_BUNDLE)" "$(MIN_VER)" "$(GLASS_SDK)"
@@ -157,8 +161,8 @@ l10ncheck:
 	python3 dylib/tests/l10ncheck.py app/Sources/NotProtonApp/Resources/Localization/Localizable.xcstrings \
 		"$$bin/../../Intermediates.noindex/NotProtonApp.build/$$(basename "$$bin")" zh-Hans it
 
-# runcheck owns compat_run.sh, whose warnings wait for a change that can move
-# the embedded __text baseline
+# runcheck owns the generated launcher. Use each build script's declared
+# interpreter: /bin/sh is dash in the Linux lint job, not Bash as on macOS.
 SCRIPTS := $(shell git ls-files '*.sh' 2>/dev/null | grep -v '^dylib/feats/compat_run\.sh$$')
 
 scriptcheck:
@@ -167,7 +171,12 @@ scriptcheck:
 	if [ -z "$(strip $(SCRIPTS))" ]; then $(call SKIP,scriptcheck,a git checkout); exit 0; fi; \
 	for s in $(SCRIPTS); do \
 		shellcheck "$$s" || exit 1; \
-		sh -n "$$s" || exit 1; \
+		IFS= read -r first < "$$s" || exit 1; \
+		case "$$first" in \
+			'#!/bin/bash') bash -n "$$s" || exit 1 ;; \
+			'#!/bin/sh') sh -n "$$s" || exit 1 ;; \
+			*) echo "Unknown shell in $$s" >&2; exit 1 ;; \
+		esac; \
 	done; \
 	echo "==> scriptcheck: $(words $(SCRIPTS)) scripts lint and parse clean"
 
@@ -432,6 +441,7 @@ panel-behavior:
 	node $(PANEL_TESTS)/launch-options.js $(OUT_DIR)/panel-emit && \
 	node $(PANEL_TESTS)/shell.js $(OUT_DIR)/panel-emit && \
 	node $(PANEL_TESTS)/migration.js $(OUT_DIR)/panel-emit && \
+	node $(PANEL_TESTS)/refresh.js $(OUT_DIR)/panel-emit && \
 	node $(PANEL_TESTS)/localization.js $(OUT_DIR)/panel-emit && \
 	node $(PANEL_TESTS)/fex.js $(OUT_DIR)/panel-emit && \
 	node $(PANEL_TESTS)/prefix-row.js $(OUT_DIR)/panel-emit && \
@@ -691,6 +701,8 @@ bridge:
 fonts:
 	fonts/build.sh
 
+# This integrity pin is not a build option. Both staging and the archive guard use it.
+override LOCAL_DRIVER_SHA256 := c2df87e37ae192141fd55ccdd12d0df5e8e5a631dc4a37e37ef40b133ac63789
 # Run in a subshell so the early exits and cleanup apply only to the driver.
 define stage_app_driver
 ( set -eu; dir="$(1)/bridge"; dst="$$dir/winemac-dxmt-11.18.so"; \
@@ -699,7 +711,7 @@ define stage_app_driver
 	if [ -z "$${ISOTOPE_DRIVER:-}" ]; then rm -f "$$dst"; exit 0; fi; \
 	src="$(2)"; \
 	if [ -n "$(filter app-zip,$(MAKECMDGOALS))" ]; then echo "Local driver is not for distribution" >&2; exit 1; fi; \
-	pin=c2df87e37ae192141fd55ccdd12d0df5e8e5a631dc4a37e37ef40b133ac63789; \
+	pin=$(LOCAL_DRIVER_SHA256); \
 	verified() { [ ! -L "$$1" ] && [ -f "$$1" ] && [ "$$(shasum -a 256 < "$$1")" = "$$pin  -" ]; }; \
 	verified "$$src" || { echo "Missing or invalid ISOTOPE_DRIVER: $$src" >&2; exit 1; }; \
 	if verified "$$dst"; then exit 0; fi; \
@@ -737,13 +749,12 @@ app-payload: $(RUN_SCRIPT) $(TARGET) $(OVERLAY_SHIM) $(ICONMAKER) $(APPINFO) $(O
 	echo "$$stamp" > "$(APP_PAYLOAD)/build-time"
 	@echo "==> Staged app payload in $(APP_PAYLOAD)"
 
-APP_BUNDLE  := $(OUT_DIR)/NotNotProton.app
+APP_BUNDLE  := $(OUT_DIR)/Isotope.app
 
-APP_ZIP     := $(OUT_DIR)/NotNotProton.zip
+APP_ZIP     := $(OUT_DIR)/Isotope.zip
 APP_VERSION := $(shell sed -n 's/^\#define NOTPROTON_VERSION "\(.*\)"/\1/p' dylib/version.h)
-# String(localized:) reads .lproj tables, and SwiftPM copies the catalogue into the
-# bundle instead of compiling it, so the tables are compiled here when the toolchain
-# has not done it.
+# Compile once into the new app, never into SwiftPM's incremental build cache.
+# Old .lproj directories can outlive the catalog or appear at both bundle levels.
 LOCALIZABLE := app/Sources/NotProtonApp/Resources/Localization/Localizable.xcstrings
 
 APP_SIGN_ID ?= -
@@ -797,28 +808,27 @@ app: app-payload $(ICON_ICNS)
 		"$(APP_BUNDLE)/Contents/Info.plist"
 	cp "$$(swift build --package-path app -c release --show-bin-path)/NotProtonApp" \
 		"$(APP_BUNDLE)/Contents/MacOS/NotProtonApp"
+	# Remove the absolute object paths in the debug map from the app copy only.
+	xcrun strip -S "$(APP_BUNDLE)/Contents/MacOS/NotProtonApp"
 	@mkdir -p "$(APP_BUNDLE)/Contents/Frameworks"
 	install_name_tool -add_rpath @executable_path/../Frameworks \
 		"$(APP_BUNDLE)/Contents/MacOS/NotProtonApp"
 	xcrun vtool -set-build-version macos $(MIN_VER) "$$(xcrun --sdk macosx --show-sdk-version)" \
 		-replace -output "$(APP_BUNDLE)/Contents/MacOS/NotProtonApp" \
 		"$(APP_BUNDLE)/Contents/MacOS/NotProtonApp"
-	cp -R "$$(swift build --package-path app -c release --show-bin-path)/NotProtonApp_NotProtonApp.bundle" \
-		"$(APP_BUNDLE)/Contents/Resources/"
-	@bin="$$(swift build --package-path app -c release --show-bin-path)"; \
-	if ls "$$bin/NotProtonApp_NotProtonApp.bundle/"*.lproj >/dev/null 2>&1; then \
-		echo "==> the toolchain compiled the string catalog"; \
-	else \
-		echo "==> compiling the string catalog"; \
-		xcrun xcstringstool compile "$(LOCALIZABLE)" \
-			--output-directory "$$bin/NotProtonApp_NotProtonApp.bundle"; \
-	fi
-	cp -R "$$(swift build --package-path app -c release --show-bin-path)/NotProtonApp_NotProtonApp.bundle/"*.lproj \
-		"$(APP_BUNDLE)/Contents/Resources/"
+	@set -eu; bin="$$(swift build --package-path app -c release --show-bin-path)"; \
+	resources="$(APP_BUNDLE)/Contents/Resources"; \
+	bundle="$$resources/NotProtonApp_NotProtonApp.bundle"; \
+	rsync -a --exclude='/*.lproj/' --exclude='/Contents/Resources/*.lproj/' \
+		"$$bin/NotProtonApp_NotProtonApp.bundle/" "$$bundle/"; \
+	xcrun xcstringstool compile "$(LOCALIZABLE)" --output-directory "$$resources"; \
+	if [ -d "$$bundle/Contents/Resources" ]; then bundle="$$bundle/Contents/Resources"; fi; \
+	cp -R "$$resources/"*.lproj "$$bundle/"
 	cp "$(ICON_ICNS)" "$(APP_BUNDLE)/Contents/Resources/"
 	@if [ -f "$(ICON_CAR)" ]; then cp "$(ICON_CAR)" "$(APP_BUNDLE)/Contents/Resources/"; fi
 	cp LICENSE LICENSE.fonts LICENSE.lsteamclient LICENSE.steam-shim NOTICE THIRD_PARTY_NOTICES.md \
 		"$(APP_BUNDLE)/Contents/Resources/"
+	cp vendor/dobby/LICENSE "$(APP_BUNDLE)/Contents/Resources/LICENSE.dobby"
 	# Locate the copied payload at runtime. SwiftPM can strip the pinned driver.
 	@set -eu; bundle="$(CURDIR)/$(APP_BUNDLE)/Contents/Resources/NotProtonApp_NotProtonApp.bundle"; \
 	payload="$$(find "$$bundle" -maxdepth 3 -type d -name payload)"; \
@@ -839,9 +849,21 @@ app: app-payload $(ICON_ICNS)
 	codesign --verify --strict "$(APP_BUNDLE)"
 	@echo "==> Built $(APP_BUNDLE) ($(APP_VERSION))"
 
+# Check the signed output before creating an archive. packagecheck also
+# exercises the actual launcher from a built or freshly extracted bundle.
+PACKAGE_CHECK = python3 dylib/tests/packagecheck.py "$(APP_BUNDLE)" "$(APP_PAYLOAD)" \
+	"$(RUN_SCRIPT)" "$(TARGET)" --driver-sha256 "$(LOCAL_DRIVER_SHA256)" \
+	--bridge $(BRIDGE_FILES)
+
+.PHONY: packagecheck
+packagecheck: $(RUN_SCRIPT) mincheck
+	$(PACKAGE_CHECK) --exercise
+
 app-zip: app
+	$(PACKAGE_CHECK)
 	rm -f "$(APP_ZIP)"
-	ditto -c -k --keepParent "$(APP_BUNDLE)" "$(APP_ZIP)"
+	# Archive only file contents, not the build machine's extended attributes.
+	ditto -c -k --norsrc --keepParent "$(APP_BUNDLE)" "$(APP_ZIP)"
 	@echo "==> Wrote $(APP_ZIP)"
 
 clean:

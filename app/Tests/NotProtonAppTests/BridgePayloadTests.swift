@@ -21,7 +21,7 @@ struct BridgePayloadTests {
     private let driver = "winemac-dxmt-11.18.so"
 
     @Test("The pinned local driver stages once and a changed source cannot replace it",
-          .enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_DRIVER"] != nil))
+          .enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_DRIVER"]?.isEmpty == false))
     func localDriver() throws {
         let work = try scratchDirectory("bridge")
         defer { try? FileManager.default.removeItem(at: work) }
@@ -30,6 +30,9 @@ struct BridgePayloadTests {
         let bridge = work.appending(path: "staged")
         let destination = bridge.appending(path: driver)
         let path = try #require(ProcessInfo.processInfo.environment["ISOTOPE_DRIVER"])
+        try #require(!path.isEmpty, "An empty ISOTOPE_DRIVER must not select the private-driver test")
+        let attributes = try FileManager.default.attributesOfItem(atPath: path)
+        try #require(attributes[.type] as? FileAttributeType == .typeRegular)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: source)
         let located = try BridgePayload.locate(root: root)
         let first = try BridgePayload.stage(located: located, bridge: bridge)

@@ -3,10 +3,9 @@ import Testing
 @testable import NotProtonApp
 
 struct PackagedHostTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"] != nil))
+    @Test(.enabled(if: PackagedFixture.hasPayload))
     func repairsPackagedHost() throws {
-        let path = try #require(ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"])
-        let root = URL(filePath: path)
+        let root = try PackagedFixture.payload()
         let payload = try InstallPayload.locate(root: root)
         let bridge = try BridgePayload.locate(root: root.appending(path: "bridge"))
         let work = try scratchDirectory("packaged-host")

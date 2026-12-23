@@ -107,6 +107,7 @@ const char *np_compat_wildcard_mapping(void *compat_mgr, uint32_t appid);
 // and is how an app is taken off tools. Refuses appid zero.
 void        np_compat_set_app_mapping_fn(uintptr_t find_mapping);
 const char *np_compat_app_mapping(void *compat_mgr, uint32_t appid);
+bool np_compat_can_refresh(void *mgr, uint32_t appid);
 
 // Maps an app to a tool (what the dropdown does). Empty `tool_name` clears back
 // to the client default. Appid zero sets the global default at lower priority.

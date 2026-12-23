@@ -101,11 +101,11 @@ import Foundation
         #expect(s.launcherReady == true)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"] != nil))
+    @Test(.enabled(if: PackagedFixture.hasPayload))
     func packagedSessionRequiresRegisteredConsumer() throws {
         let root = try scratchDirectory("profile-registration")
         defer { try? FileManager.default.removeItem(at: root) }
-        let payload = URL(filePath: try #require(ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"]))
+        let payload = try PackagedFixture.payload()
         let runners = root.appending(path: "runners")
         let tools = root.appending(path: "tools")
         let compat = root.appending(path: "compatibilitytools.d")

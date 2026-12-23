@@ -84,9 +84,12 @@ if [ -f "$WINE_BUILD/Makefile" ]; then
 else
     echo "==> configuring $WINE_BUILD"
     mkdir -p "$WINE_BUILD"
+    # Use relative names in both debug info and __FILE__ diagnostics. Wine
+    # derives the cross C and C++ flags from CROSSCFLAGS.
+    cross="${CROSSCFLAGS:--g -O2} -ffile-prefix-map=$WINE_SRC=wine -ffile-prefix-map=$WINE_BUILD=build"
     # Unquoted on purpose so the options split. CC and CXX are each a command plus flag.
     # shellcheck disable=SC2086
-    ( cd "$WINE_BUILD" && "$WINE_SRC/configure" $CONFIGURE_OPTS \
+    ( cd "$WINE_BUILD" && CROSSCFLAGS="$cross" "$WINE_SRC/configure" $CONFIGURE_OPTS \
         --host="$HOST" CC="$HOST_CC" CXX="$HOST_CXX" )
 fi
 

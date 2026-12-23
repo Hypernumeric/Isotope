@@ -23,8 +23,6 @@ static inline int32_t sign_extend(uint32_t val, int bits) {
 
 #define VT_RUN_MIN 8
 
-#define MAX_ROUTES 8
-
 #define REGISTRY_MAP_OFF   96
 #define MAP_ELEMENTS_OFF   48
 #define MAP_BOUND_OFF      72
@@ -75,7 +73,7 @@ static size_t    g_text_seg_size;
 // A slot of 0 is a real slot
 static int g_notify_slot = -1;
 
-static np_route_t g_routes[MAX_ROUTES];
+static np_route_t g_routes[NP_WEBUI_MAX_ROUTES];
 static int        g_route_count;
 
 static uintptr_t g_stock_factory;
@@ -486,10 +484,14 @@ static uintptr_t build_job(int route, uintptr_t dispatcher, uintptr_t arg) {
     static uintptr_t job_factory_##i(uintptr_t d, uintptr_t a) { return build_job(i, d, a); }
 JOB_FACTORY(0) JOB_FACTORY(1) JOB_FACTORY(2) JOB_FACTORY(3)
 JOB_FACTORY(4) JOB_FACTORY(5) JOB_FACTORY(6) JOB_FACTORY(7)
-static const np_job_factory_fn g_job_factories[MAX_ROUTES] = {
+JOB_FACTORY(8) JOB_FACTORY(9)
+static const np_job_factory_fn g_job_factories[] = {
     job_factory_0, job_factory_1, job_factory_2, job_factory_3,
     job_factory_4, job_factory_5, job_factory_6, job_factory_7,
+    job_factory_8, job_factory_9,
 };
+_Static_assert(sizeof g_job_factories / sizeof g_job_factories[0] == NP_WEBUI_MAX_ROUTES,
+               "every WebUI route needs a job factory");
 
 int np_webui_register_route(const char *name, uintptr_t request_vptr,
                            uintptr_t response_vptr, np_webui_handler_fn handler) {
@@ -498,7 +500,7 @@ int np_webui_register_route(const char *name, uintptr_t request_vptr,
         NP_ERR("webui: %s has no message types, so it cannot be served", name);
         return 0;
     }
-    if (g_route_count >= MAX_ROUTES) {
+    if (g_route_count >= NP_WEBUI_MAX_ROUTES) {
         NP_ERR("webui: no room left to serve %s", name);
         return 0;
     }

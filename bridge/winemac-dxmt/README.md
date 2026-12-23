@@ -4,9 +4,13 @@ These patches expose a partial `macdrv_functions` table for DXMT, not Wine's raw
 
 ## Local payload only
 
+The [standard build](../../CONTRIBUTING.md#build-a-standard-app-from-source) uses WineHQ graphics without this driver. Guided setup does not fetch it. The DXMT layer alone is not a substitute. Only a build with a verified driver offers the shared DXMT path during first setup. An invalid driver must stop setup, not silently switch graphics modes.
+
+Use `make app` for a private test; `make app-zip` and `make packagecheck` must reject any bundle containing this local input. Keep the original signed bytes intact.
+
 Pass `ISOTOPE_DRIVER=/absolute/path/to/winemac-dxmt-11.18.so` to `make app-payload` for a local build. The next invocation without it removes the optional file from the build payload, not from installed support folders. The required bridge manifest stays unchanged. Do not commit the binary, sign it again, or distribute a build containing it.
 
-To check staging from the repository root without building an app, set `ISOTOPE_DRIVER` to the release file printed below and run:
+To check staging from the repository root without building an app, set `ISOTOPE_DRIVER` to the local file printed below and run:
 
 ```bash
 payload=$(mktemp -d "${TMPDIR:?}/payload.XXXXXX")

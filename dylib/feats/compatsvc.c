@@ -31,6 +31,7 @@
 #define ROUTE_REBUILD              "NotProton.RebuildPrefix#1"
 #define ROUTE_BACKUP_REBUILD       "NotProton.BackupAndRebuildPrefix#1"
 #define ROUTE_OPEN_LOG             "NotProton.OpenPrefixLog#1"
+#define ROUTE_REFRESH_ISOTOPE      "NotProton.RefreshIsotope#1"
 #define ROUTE_SET_DEFAULTS         "NotProton.SetDefaults#1"
 #define ROUTE_SET_TOOL_DEFAULTS    "NotProton.SetToolDefaults#1"
 #define ROUTE_APPLY_TOOL_DEFAULTS  "NotProton.ApplyToolDefaults#1"
@@ -337,6 +338,25 @@ static uint32_t request_appid(uintptr_t request) {
     return (has_bits & REQ_HAS_APPID) ? *(const uint32_t *)(request + REQ_APPID_OFF) : 0;
 }
 
+// Reapply the live choice on Steam's service thread, not the stale UI snapshot.
+// The library supplies only an AppID. Never promote Default to a per-game pin.
+static int refresh_isotope(uintptr_t request, uintptr_t response) {
+    (void)response;
+    uint32_t appid = request_appid(request);
+    void *mgr = np_compat_manager();
+    if (!mgr || !appid || appid >= 0x80000000u || !np_compat_can_refresh(mgr, appid)
+        || !np_compat_would_force(mgr, appid))
+        return RESULT_FAIL;
+    const char *active = tool_name(np_compat_tool_for_app(mgr, appid));
+    if (!active || strcmp(active, "isotope-proton")) return RESULT_FAIL;
+    const char *chosen = np_compat_app_mapping(mgr, appid);
+    const char *expected = chosen ? chosen : np_compat_wildcard_mapping(mgr, appid);
+    if (expected && strcmp(expected, "isotope-proton")) return RESULT_FAIL;
+    np_compat_map_tool(mgr, appid, chosen ? "isotope-proton" : "");
+    NP_LOG("compatsvc: requested Isotope refresh for app %u", appid);
+    return RESULT_OK;
+}
+
 static int answer_json(uintptr_t response, uint32_t appid, const char *json) {
     uint8_t body[STATE_JSON_MAX + 8];
     np_pb_t w = { body, sizeof body, 0, 1 };
@@ -549,7 +569,11 @@ void np_compatsvc_register(const struct mach_header_64 *mh, intptr_t slide,
         return;
     }
 
-    np_webui_register_route(ROUTE_GET_COMPAT_TOOLS, request, response, get_compat_tools);
+    if (!np_webui_register_route(ROUTE_GET_COMPAT_TOOLS, request, response, get_compat_tools)) {
+        g_routes = NP_COMPATSVC_ABSENT;
+        NP_ERR("compatsvc: cannot serve %s", ROUTE_GET_COMPAT_TOOLS);
+        return;
+    }
 
     uintptr_t specify_request  = np_rtti_vptr(mh, slide, text_base, text_size,
                                               TYPE_SPECIFY_REQUEST);
@@ -564,8 +588,12 @@ void np_compatsvc_register(const struct mach_header_64 *mh, intptr_t slide,
         return;
     }
 
-    np_webui_register_route(ROUTE_SPECIFY_COMPAT_TOOL, specify_request,
-                            specify_response, specify_compat_tool);
+    if (!np_webui_register_route(ROUTE_SPECIFY_COMPAT_TOOL, specify_request,
+                                 specify_response, specify_compat_tool)) {
+        g_routes = NP_COMPATSVC_ABSENT;
+        NP_ERR("compatsvc: cannot serve %s", ROUTE_SPECIFY_COMPAT_TOOL);
+        return;
+    }
     if (!np_webui_register_route(ROUTE_SET_DEFAULTS, specify_request, specify_response, set_defaults)
         || !np_webui_register_route(ROUTE_SET_TOOL_DEFAULTS, specify_request, specify_response,
                                     set_tool_defaults)
@@ -581,6 +609,9 @@ void np_compatsvc_register(const struct mach_header_64 *mh, intptr_t slide,
                                     backup_and_rebuild_prefix)
         || !np_webui_register_route(ROUTE_OPEN_LOG, request, response, open_prefix_log))
         NP_WARN("compatsvc: the Compatibility page cannot rebuild prefixes");
+
+    if (!np_webui_register_route(ROUTE_REFRESH_ISOTOPE, request, response, refresh_isotope))
+        NP_WARN("compatsvc: automatic Isotope refresh unavailable");
 
     uintptr_t notification = np_rtti_vptr(mh, slide, text_base, text_size,
                                           TYPE_STATE_CHANGED);

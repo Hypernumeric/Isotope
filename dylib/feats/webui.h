@@ -36,6 +36,9 @@ int np_webui_notify(const char *name, uintptr_t message);
 // where 1 is success.
 typedef int (*np_webui_handler_fn)(uintptr_t request, uintptr_t response);
 
+// One dispatcher factory per slot; test the service with the same limit.
+#define NP_WEBUI_MAX_ROUTES 10
+
 // Serves `name` from `handler`. The vptrs name the client's constructors
 // (vtable slot 3 is no-argument New). Routes may share message types. Returns 1
 // once the route is live.

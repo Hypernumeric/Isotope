@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 // Typed, immutable game profiles compiled from profiles/games.json.

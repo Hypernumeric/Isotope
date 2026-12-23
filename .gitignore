@@ -4,6 +4,10 @@ out/
 *.o
 *.a
 *.dylib
+*.so
+*.app/
+*.log
+*.log.old
 .DS_Store
 
 vendor/dobby/

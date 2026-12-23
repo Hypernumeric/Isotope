@@ -24,17 +24,17 @@ struct ProfileReviewView: View {
         func value(_ index: Int) -> String {
             index < fields.count && fields[index] != "-" ? String(fields[index]) : "—"
         }
-        return "Runner: \(value(1)) · Renderer: \(value(2)) · Fallback: \(value(3)) · Audio: \(value(4))"
+        return String(localized: "Runner: \(value(1)) · Renderer: \(value(2)) · Fallback: \(value(3)) · Audio: \(value(4))")
     }
 
     private func changeLabel(_ change: ProfileRowChange) -> String {
         switch change.kind {
         case .added:
-            return "Added AppID \(change.appid)\n\(Self.format(change.after ?? ""))"
+            return String(localized: "Added AppID \(change.appid)\n\(Self.format(change.after ?? ""))")
         case .removed:
-            return "Removed AppID \(change.appid)\n\(Self.format(change.before ?? ""))"
+            return String(localized: "Removed AppID \(change.appid)\n\(Self.format(change.before ?? ""))")
         case .modified:
-            return "Modified AppID \(change.appid)\nBefore: \(Self.format(change.before ?? ""))\nAfter: \(Self.format(change.after ?? ""))"
+            return String(localized: "Modified AppID \(change.appid)\nBefore: \(Self.format(change.before ?? ""))\nAfter: \(Self.format(change.after ?? ""))")
         }
     }
 

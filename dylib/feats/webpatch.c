@@ -755,7 +755,7 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "const n=v||d.default_tool_identifier||\"" NP_FALLBACK_TOOL "\",a=(d.aliases||[]).find(x=>x.alias===n)," \
     "t=globalThis.appDetailsStore?.GetAppDetails(id);t&&MSCXPick(t,a?a.current_tool_name:n)}]}"
 
-// CrossOver options panel. Not in great shape, but it'll do
+// Steam compatibility options and library hints.
 #define NP_WEB_IS_ZH \
     "(()=>{const l=(globalThis.document?.documentElement?.lang||" \
     "globalThis.navigator?.language||\"\").toLowerCase().replace(/_/g,\"-\");" \
@@ -770,38 +770,74 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "(" NP_WEB_IS_ZH "?\"" ZH "\":" NP_WEB_IS_IT "?\"" IT "\":\"" EN "\")"
 
 #define NP_COMPAT_HINT NP_WEB_TEXT( \
-    "Enable CrossOver under Properties > Compatibility to install and run the Windows version.", \
-    "请在“属性 > 兼容性”中启用 CrossOver，以安装并运行 Windows 版本。", \
-    "Abilita CrossOver in Propriet\\u00e0 > Compatibilit\\u00e0 per installare e avviare la versione Windows.")
+    "Select Isotope under Properties > Compatibility to install and run the Windows version.", \
+    "请在“属性 > 兼容性”中选择 Isotope，以安装并运行 Windows 版本。", \
+    "Seleziona Isotope in Propriet\\u00e0 > Compatibilit\\u00e0 per installare e avviare la versione Windows.")
 
 #define NP_IMAGE_FILES_LABEL NP_WEB_TEXT( \
     "Image Files (*.tga,*.png,*.exe)", "图像文件 (*.tga,*.png,*.exe)", "File immagine (*.tga,*.png,*.exe)")
 
 #define NP_LIBRARY_WINDOWS_HINT NP_WEB_TEXT( \
     "Show only games that run on Windows and do not have a macOS version", \
-    "Show only games that run on Windows and do not have a macOS version", \
+    "仅显示能在 Windows 上运行且没有 macOS 版本的游戏", \
     "Mostra solo i giochi che funzionano su Windows e non hanno una versione macOS")
 
 #define NP_LIBRARY_WINDOWS_SUMMARY NP_WEB_TEXT( \
     "Runs on Windows, no Mac OS version", \
-    "Runs on Windows, no Mac OS version", \
+    "适用于 Windows，无 macOS 版本", \
     "Funziona su Windows, nessuna versione macOS")
 
-// Rebuild row in the CrossOver panel. Chinese and Italian wait for a translator.
+// Rebuild row in the compatibility panel.
 // The row is redrawn on every poll, so the bar keeps its phase from when the rebuild started
 // instead of restarting on each redraw.
-#define NP_PREFIX_NEED NP_WEB_TEXT("Switching to this compatibility tool requires a prefix rebuild. Rebuild now?", "Switching to this compatibility tool requires a prefix rebuild. Rebuild now?", "Switching to this compatibility tool requires a prefix rebuild. Rebuild now?")
-#define NP_PREFIX_BACKUP NP_WEB_TEXT("Backup & Rebuild Prefix", "Backup & Rebuild Prefix", "Backup & Rebuild Prefix")
-#define NP_PREFIX_REBUILD NP_WEB_TEXT("Rebuild Prefix", "Rebuild Prefix", "Rebuild Prefix")
-#define NP_PREFIX_RUNNING NP_WEB_TEXT("Quit the game to rebuild.", "Quit the game to rebuild.", "Quit the game to rebuild.")
-#define NP_PREFIX_SETUP NP_WEB_TEXT("Rebuilding prefix\\u2026", "Rebuilding prefix\\u2026", "Rebuilding prefix\\u2026")
-#define NP_PREFIX_COPY NP_WEB_TEXT("Copying your files\\u2026", "Copying your files\\u2026", "Copying your files\\u2026")
-#define NP_PREFIX_FINISH NP_WEB_TEXT("Finishing\\u2026", "Finishing\\u2026", "Finishing\\u2026")
-#define NP_PREFIX_DONE NP_WEB_TEXT("Prefix rebuilt.", "Prefix rebuilt.", "Prefix rebuilt.")
-#define NP_PREFIX_DONE_BACKUP NP_WEB_TEXT("Prefix rebuilt. A backup of the original is in NotProton's Prefixes view.", "Prefix rebuilt. A backup of the original is in NotProton's Prefixes view.", "Prefix rebuilt. A backup of the original is in NotProton's Prefixes view.")
-#define NP_PREFIX_FAILED NP_WEB_TEXT("Prefix rebuild failed!", "Prefix rebuild failed!", "Prefix rebuild failed!")
-#define NP_PREFIX_LOG NP_WEB_TEXT("Open Log", "Open Log", "Open Log")
-#define NP_PREFIX_APP NP_WEB_TEXT("Couldn't find the NotProton app. Move NotProton to Applications, open it and click Install again.", "Couldn't find the NotProton app. Move NotProton to Applications, open it and click Install again.", "Couldn't find the NotProton app. Move NotProton to Applications, open it and click Install again.")
+#define NP_PREFIX_NEED NP_WEB_TEXT( \
+    "Switching to this compatibility tool requires a prefix rebuild. Rebuild now?", \
+    "切换到此兼容性工具需要重建游戏容器。现在重建吗？", \
+    "Per passare a questo strumento di compatibilità devi ricostruire il prefisso. Procedere ora?")
+#define NP_PREFIX_BACKUP NP_WEB_TEXT( \
+    "Backup & Rebuild Prefix", \
+    "备份并重建游戏容器", \
+    "Esegui il backup e ricostruisci il prefisso")
+#define NP_PREFIX_REBUILD NP_WEB_TEXT( \
+    "Rebuild Prefix", \
+    "重建游戏容器", \
+    "Ricostruisci prefisso")
+#define NP_PREFIX_RUNNING NP_WEB_TEXT( \
+    "Quit the game to rebuild.", \
+    "请退出游戏后再重建游戏容器。", \
+    "Esci dal gioco per ricostruire il prefisso.")
+#define NP_PREFIX_SETUP NP_WEB_TEXT( \
+    "Rebuilding prefix…", \
+    "正在重建游戏容器…", \
+    "Ricostruzione del prefisso…")
+#define NP_PREFIX_COPY NP_WEB_TEXT( \
+    "Copying your files…", \
+    "正在复制文件…", \
+    "Copia dei file…")
+#define NP_PREFIX_FINISH NP_WEB_TEXT( \
+    "Finishing…", \
+    "正在完成…", \
+    "Completamento…")
+#define NP_PREFIX_DONE NP_WEB_TEXT( \
+    "Prefix rebuilt.", \
+    "游戏容器已重建。", \
+    "Prefisso ricostruito.")
+#define NP_PREFIX_DONE_BACKUP NP_WEB_TEXT( \
+    "Prefix rebuilt. Find the original in Isotope under Prefix Backups.", \
+    "游戏容器已重建。原容器可在 Isotope 的“容器备份”中找到。", \
+    "Prefisso ricostruito. Trovi l’originale in Isotope, nella sezione Backup dei prefissi.")
+#define NP_PREFIX_FAILED NP_WEB_TEXT( \
+    "Prefix rebuild failed!", \
+    "游戏容器重建失败！", \
+    "Ricostruzione del prefisso non riuscita.")
+#define NP_PREFIX_LOG NP_WEB_TEXT( \
+    "Open Log", \
+    "打开日志", \
+    "Apri il log")
+#define NP_PREFIX_APP NP_WEB_TEXT( \
+    "Isotope could not be found. Open Isotope from Applications and check setup in Home.", \
+    "找不到 Isotope。请从“应用程序”打开 Isotope，然后在“主页”中检查设置。", \
+    "Isotope non trovato. Apri Isotope dalla cartella Applicazioni e controlla la configurazione in Home.")
 
 #define NP_CX_PREFIX_ROW \
     "globalThis.MSCXPrefixRow=(e,id)=>{if(e.npApp===id)return;e.npStop&&e.npStop();e.npApp=id;let ter" \
@@ -884,20 +920,22 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
 
 #define NP_CX_DEFAULTS "(globalThis.MSCXDefaultsData||(globalThis.MSCXDefaultsData=" NP_DEFAULTS "))"
 #define NP_CX_BUILDS "(globalThis.MSCXBuilds||(globalThis.MSCXBuilds=" NP_BUILDS "))"
+#define NP_WEB_LOCALIZER \
+    "const npZh=" NP_WEB_IS_ZH ",npIt=" NP_WEB_IS_IT ",npL=(en,zh,it)=>npZh?zh:npIt?it:en,"
 
 // FEX runs arm64 Wine, which has no D3DMetal and never runs under Rosetta.
 #define NP_CX_PANEL(RT, BARREL) \
-    "({fex,get:G,saved:readSaved,set:s,clearUnused,head,dflt,dev,app})=>{" \
-    "const npZh=" NP_WEB_IS_ZH ",npIt=" NP_WEB_IS_IT ",npL=(en,zh,it)=>npZh?zh:npIt?it:en," \
+    "({fex,get:G,saved:readSaved,set:s,clearUnused,head,dflt,dev,app,pluginBackend})=>{" \
+    NP_WEB_LOCALIZER \
     "bv=G(\"CX_GRAPHICS_BACKEND\"),b=\"auto\"===bv||fex&&\"d3dmetal\"===bv?\"\":bv," \
-    "npBackend=G(\"NOTPROTON_DXVK\")==='1'?'dxvk':G(\"NOTPROTON_DXMT\")==='1'?'dxmt':b||'auto'," \
+    "npBackend=pluginBackend||b||'auto'," \
     "MSCXReady=" NP_READY ",MSCXFeat=" NP_FEATS ".filter(f=>(!f.ap||f.ap.includes(String(app)))&&(!f.gb||f.gb.split(' ').includes(npBackend)))," \
     "on1=(k,n=0)=>{const p=MSCXFeat.find(x=>x.k===k);" \
     "return!!p&&n<32&&MSCXReady[k]!==0&&G(k)===p.on&&(!p.dep||on1(p.dep,n+1))}," \
     "P=f=>{const rd=MSCXReady[f.k]!==0;" \
     "return(0," RT ".jsx)(" BARREL ".Yh," \
     "{className:\"MSCXRow\"+(f.d?\" MSCXRowDesc\":\"\")," \
-    "label:rd?f.l:f.l+npL(\" (not installed)\",\" (未安装)\",\" (not installed)\"),disabled:!rd," \
+    "label:rd?f.l:f.l+npL(\" (not installed)\",\" (未安装)\",\" (non installato)\"),disabled:!rd," \
     "description:f.d||undefined," \
     "checked:rd&&G(f.k)===f.on," \
     "onChange:v=>s([[f.k,v?f.on:(f.off||\"\")]])},f.k)}," \
@@ -959,23 +997,25 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "]},\"ctl\")," \
     "fex&&(0," RT ".jsx)(" BARREL ".XY,{label:\"FEX\"," \
     "children:D(\"FEX_X87REDUCEDPRECISION\"," \
-    "\"Reduced x87 Precision (Reducing precision improves game performance, is enabled by default in CrossOver Preview)\")},\"fex\")," \
-    "dev&&MSCXFeat.length?(0," RT ".jsx)(" BARREL ".XY,{label:npL(\"Developer\",\"开发者\",\"Developer\")," \
+    "npL(\"Reduced x87 Precision (Reducing precision improves game performance, is enabled by default in CrossOver Preview)\",\"降低 x87 精度（可改善游戏性能，CrossOver Preview 默认启用）\",\"Precisione x87 ridotta (può migliorare le prestazioni; attiva per impostazione predefinita in CrossOver Preview)\"))},\"fex\")," \
+    "dev&&MSCXFeat.length?(0," RT ".jsx)(" BARREL ".XY,{label:npL(\"Developer\",\"开发者\",\"Sviluppatore\")," \
     "children:MSCXFeat.filter(f=>!f.dep||on1(f.dep)).map(P)},\"dev\"):null" \
     "]})})}"
 
+// Legacy graphics flags are per-game launch options only. Match np_feat_backend in compat_run.sh.
 #define NP_CX_OPTIONS_BODY(RT, BARREL) \
     "np=>{" \
     "const t=np.details,o=t.strLaunchOptions||\"\",tn=t.strCompatToolName||\"" NP_FALLBACK_TOOL "\"," \
     "fex=" NP_FEX_TOOLS ".indexOf(tn)>=0," \
     "L=MSCXLaunch(o,t.unAppID),g=L.g,has=k=>L.k.includes(k)," \
+    "vk=g(\"NOTPROTON_DXVK\")||'0',pluginBackend=vk==='1'?'dxvk':vk==='0'&&g(\"NOTPROTON_DXMT\")==='1'?'dxmt':''," \
     "lost=globalThis.MSCXDefaultsLost,DF=lost?{}:(" NP_CX_BUILDS ".find(x=>x.id===tn)||{}).override||" NP_CX_DEFAULTS "[fex?\"fex\":\"rosetta\"]||{}," \
     "fk=" NP_CX_FACTOR_ENTRY "," \
     "own=g(\"DXMT_CONFIG\").split(\";\").filter(e=>e.trim())," \
     "G=k=>\"DXMT_CONFIG\"===k?(own.some(fk)?g(k):DF[k]||\"\"):has(k)?g(k):DF[k]||\"\";" \
     "if(t.unAppID<2147483648&&(t.vecPlatforms||[]).indexOf(\"osx\")>=0" \
     "&&!t.strCompatToolName)return null;" \
-    "return MSCXPanel({app:t.unAppID,fex,get:G,saved:g,set:L.s,clearUnused:1,dev:1,dflt:lost?null:k=>DF[k],head:" \
+    "return MSCXPanel({app:t.unAppID,pluginBackend,fex,get:G,saved:g,set:L.s,clearUnused:1,dev:1,dflt:lost?null:k=>DF[k],head:" \
     "typeof MSCXPrefixRow==\"function\"&&(0," RT ".jsx)(\"div\",{className:\"MSCXRow\",ref:e=>e&&MSCXPrefixRow(e,t.unAppID)},\"npstate\")" \
     "})}"
 
@@ -985,15 +1025,26 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "(()=>{let Q=Promise.resolve(),gen=0,warned=0,lost=0;" \
     "const ser=d=>Object.keys(d).map(k=>k+\"=\"+d[k]).join(\"\\n\"),I=()=>{" \
     "const use=globalThis.MSCXUseState,eff=globalThis.MSCXUseEffect,send=globalThis.MSCXSpecifyRoute;" \
-    "const refused=" NP_REFUSED ",reasons={'unsupported-processes':'Process targeting is not supported'," \
-    "'bad-apps':'Invalid Steam AppID','limit:apps':'More than 128 AppIDs','missing-key':'Missing plugin key','bad-key':'Invalid plugin key'," \
-    "'bad-name':'Invalid plugin name','bad-graphics_backends':'Invalid graphics_backends list'," \
-    "'missing-label':'Missing label','bad-section':'Unsupported section','duplicate-key':'Duplicate plugin key'," \
-    "'row-too-long':'A line exceeds 2,046 bytes','value-too-long':'A field value is too long'," \
-    "'path-too-long':'File path is too long',unreadable:'Cannot read file',limit:'Plugin limit reached'}," \
+    NP_WEB_LOCALIZER \
+    "refused=" NP_REFUSED ",reasons={" \
+    "'unsupported-processes':npL(\"Process targeting is not supported\",\"不支持按进程指定插件\",\"La selezione per processo non è supportata\")," \
+    "'bad-apps':npL(\"Invalid Steam AppID\",\"Steam AppID 无效\",\"AppID di Steam non valido\")," \
+    "'limit:apps':npL(\"More than 128 AppIDs\",\"AppID 数量超过 128 个\",\"Oltre 128 AppID\")," \
+    "'missing-key':npL(\"Missing plugin key\",\"缺少插件键名\",\"Chiave del plugin mancante\")," \
+    "'bad-key':npL(\"Invalid plugin key\",\"插件键名无效\",\"Chiave del plugin non valida\")," \
+    "'bad-name':npL(\"Invalid plugin name\",\"插件名称无效\",\"Nome del plugin non valido\")," \
+    "'bad-graphics_backends':npL(\"Invalid graphics_backends list\",\"graphics_backends 列表无效\",\"Elenco graphics_backends non valido\")," \
+    "'missing-label':npL(\"Missing label\",\"缺少标签\",\"Etichetta mancante\")," \
+    "'bad-section':npL(\"Unsupported section\",\"不支持此分区\",\"Sezione non supportata\")," \
+    "'duplicate-key':npL(\"Duplicate plugin key\",\"插件键名重复\",\"Chiave del plugin duplicata\")," \
+    "'row-too-long':npL(\"A line exceeds 2,046 bytes\",\"行长度超过 2,046 字节\",\"Una riga supera i 2.046 byte\")," \
+    "'value-too-long':npL(\"A field value is too long\",\"字段值过长\",\"Valore del campo troppo lungo\")," \
+    "'path-too-long':npL(\"File path is too long\",\"文件路径过长\",\"Percorso del file troppo lungo\")," \
+    "'unreadable':npL(\"Cannot read file\",\"无法读取文件\",\"Impossibile leggere il file\")," \
+    "'limit':npL(\"Plugin limit reached\",\"已达到插件数量上限\",\"Limite di plugin raggiunto\")}," \
     "lines=refused.e.map(x=>x.s+': '+(reasons[x.c]||x.c));" \
-    "if(refused.en>lines.length)lines.push('and '+(refused.en-lines.length)+' more');" \
-    "const BL=" NP_CX_BUILDS ",only=BL.length&&BL.every(x=>x.runner===BL[0].runner)?BL[0].runner:\"\"," \
+    "if(refused.en>lines.length){const n=refused.en-lines.length;lines.push(npL(\"and \"+n+\" more\",\"另有 \"+n+\" 个插件\",\"e altri \"+n))}" \
+    "const BL=" NP_CX_BUILDS "," \
     "d0=BL.find(x=>x.id===globalThis.MSCXDefaultTool)||BL[0]," \
     "[r,sr]=use(d0&&\"fex\"===d0.runner?1:0),[id,si]=use(d0?d0.id:\"\"),[,bump]=use(0),[ok,sok]=use(\"\"),all=" NP_CX_DEFAULTS "," \
     "fex=1===r,n=fex?\"fex\":\"rosetta\",b=BL.find(x=>x.id===id)," \
@@ -1006,28 +1057,33 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     ":send(\"NotProton.SetDefaults#1\",rv,ser(d))).then(x=>done(x,()=>{c?c.override=d:all[nn]=d}))," \
     "s=ps=>{const rv=r,nn=n,c=b;clr();q(()=>{const d=Object.assign({},set(nn,c));" \
     "ps.forEach(p=>{p[1]&&\"auto\"!==p[1]?d[p[0]]=p[1]:delete d[p[0]]});return put(rv,nn,c,d)})}," \
-    "kind=only===n?\"CrossOver\":fex?\"FEX\":\"Rosetta\"," \
+    "kind=fex?\"FEX\":\"Rosetta\"," \
     "apply=()=>{const nn=n,c=b,kk=kind;clr();const my=gen;" \
     "q(()=>{const d=Object.assign({},c.override||all[nn]||{});" \
     "return send(\"NotProton.ApplyToolDefaults#1\",0,c.id).then(x=>{" \
     "if(" NP_STR(NP_COMPATSVC_PARTLY_APPLIED) "===x.GetEResult()){all[nn]=d;lost=1;globalThis.MSCXDefaultsLost=1;bump(c=>c+1);console.error(\"NotProton: Apply left some versions " \
     "with their own settings, so Default Compatibility Settings are hidden until Steam restarts\");return}" \
     "done(x,()=>{all[nn]=d;BL.forEach(y=>{y.runner===nn&&(y.override=null)})})" \
-    "&&my===gen&&sok(\"Applied. Every \"+kk+\" Compatibility Tool now uses these settings.\")})})}," \
+    "&&my===gen&&sok(npL(\"Applied. Every \"+kk+\" Compatibility Tool now uses these settings.\"," \
+    "\"已应用。所有 \"+kk+\" 兼容性工具现在都使用这些设置。\",\"Impostazioni applicate a tutti gli strumenti di compatibilità \"+kk+\".\"))})})}," \
     "pickTool=t=>{const p=BL.find(x=>x.id===t);if(p){si(p.id);sr(\"fex\"===p.runner?1:0);clr()}}," \
     "btn=(k,l,t,f,dsc)=>(0," RT ".jsx)(" BARREL ".D0,{label:l,description:dsc," \
     "childrenContainerWidth:\"min\",children:(0," RT ".jsx)(" BARREL ".$n,{className:\"MSCXSetBtn\"," \
     "onClick:f,children:t})},k);" \
     "eff(()=>{const on=e=>pickTool(e.detail);globalThis.addEventListener?.(\"mscxdefaulttool\",on);" \
     "return()=>globalThis.removeEventListener?.(\"mscxdefaulttool\",on)},[]);if(lost)return null;" \
-    "return MSCXPanel({fex,get:G,saved:G,set:s,head:(0," RT ".jsxs)(" BARREL ".XY,{label:\"Default Compatibility Settings\",children:[" \
-    "refused.en?(0," RT ".jsx)(" BARREL ".D0,{label:refused.en===1?'A plugin was not loaded':refused.en+' plugins were not loaded'," \
+    "return MSCXPanel({fex,get:G,saved:G,set:s,head:(0," RT ".jsxs)(" BARREL ".XY,{label:npL(\"Default Compatibility Settings\",\"默认兼容性设置\",\"Impostazioni di compatibilità predefinite\"),children:[" \
+    "refused.en?(0," RT ".jsx)(" BARREL ".D0,{label:refused.en===1?" \
+    "npL(\"A plugin was not loaded\",\"有 1 个插件未加载\",\"Un plugin non è stato caricato\"):" \
+    "npL(refused.en+\" plugins were not loaded\",\"有 \"+refused.en+\" 个插件未加载\",refused.en+\" plugin non caricati\")," \
     "description:lines.map((text,i)=>(0," RT ".jsx)('div',{children:text},i))},'refused'):null," \
-    "BL.length?(0," RT ".jsx)(" BARREL ".Vb,{label:\"CrossOver version\"," \
+    "BL.length?(0," RT ".jsx)(" BARREL ".Vb,{label:npL(\"Compatibility tool\",\"兼容性工具\",\"Strumento di compatibilità\")," \
     "bMatchWidth:!1,rgOptions:BL.map(x=>({data:x.id,label:x.label}))," \
     "selectedOption:b?b.id:\"\",onChange:v=>{const p=BL.find(x=>x.id===v.data);if(!p)return;" \
     "si(p.id);sr(p.runner===\"fex\"?1:0);clr()}},\"version\"):null," \
-    "b?btn(\"apply\",\"Apply as defaults for all \"+kind+\" Compatibility Tools\",\"Apply\",apply,ok||void 0):null" \
+    "b?btn(\"apply\",npL(\"Apply as defaults for all \"+kind+\" Compatibility Tools\"," \
+    "\"设为所有 \"+kind+\" 兼容性工具的默认设置\",\"Imposta come predefinite per tutti gli strumenti di compatibilità \"+kind)," \
+    "npL(\"Apply\",\"应用\",\"Applica\"),apply,ok||void 0):null" \
     "]},\"defaults\")})};" \
     "return()=>{const up=typeof globalThis.MSCXUseState==\"function\"&&typeof globalThis.MSCXUseEffect==\"function\"" \
     "&&typeof globalThis.MSCXSpecifyRoute==\"function\";" \
@@ -1074,6 +1130,32 @@ static int out_expand(np_out_t *o, const char *replace, const np_cap_t *caps) {
     "return e.map(x=>{const i=x.indexOf(\"=\"),v=x.slice(i+1);" \
     "return/[\"'\\\\]/.test(x)||/^[\\w.,:=\\/+@%-]*$/.test(v)?x:x.slice(0,i+1)+\"'\"+v+\"'\"})" \
     ".concat(\"%command%\",w.filter(x=>!k(x))).join(\" \")}"
+
+// "no transport" is emitted before SendMsg. Never retry a dispatched request
+// (including a native refusal). Recheck the live app after leaving the getter.
+#define NP_LIBRARY_REFRESH \
+    "(async()=>{try{" \
+    "if(window.MSCXRefreshApp)return;" \
+    "const seen=new Set();" \
+    "const eligible=(a,id)=>{" \
+    "const d=a.local_per_client_data,p=window.__NOTPROTON_NATIVE_PLATFORM__;" \
+    "return a.appid===id&&d?.installed&&(d.is_invalid_os_type||d.is_available_on_current_platform===false)" \
+    "&&!p?.mac?.has(id)&&(!p?.windows||p.windows.has(id))&&typeof window.MSCXRoute===\"function\"};" \
+    "const refresh=window.MSCXRefreshApp=a=>{try{" \
+    "const id=a?.appid;" \
+    "if(!Number.isInteger(id)||id<=0||id>=2147483648||seen.has(id)||!eligible(a,id))return;" \
+    "const tracked=window.appStore?.m_mapApps?.has?.(id);" \
+    "const send=async retry=>{try{" \
+    "if((!retry&&seen.has(id))||(tracked&&window.appStore?.m_mapApps?.get?.(id)!==a)||!eligible(a,id))return;" \
+    "seen.add(id);" \
+    "try{await window.MSCXRoute(\"NotProton.RefreshIsotope#1\",id)}" \
+    "catch(e){if(!retry&&e===\"no transport\")window.setTimeout(()=>send(true),500)}" \
+    "}catch{}};" \
+    "return Promise.resolve().then(()=>send(false))" \
+    "}catch{}};" \
+    "await Promise.resolve();" \
+    "for(const app of window.appStore?.m_mapApps?.values?.()||[]){const job=refresh(app);if(job)await job}" \
+    "}catch{}})()"
 
 #define NP_LAUNCH_MIGRATION \
     "(async()=>{try{" \
@@ -1126,7 +1208,7 @@ static const np_gate_t g_gates_forcetool[] = {
       "(0," NP_C4 ".jsx)(" NP_C8 ",{..." NP_C3 "}),(0," NP_C4 ".jsx)(" NP_C9
       ",{..." NP_C3 "}),(0," NP_C4 ".jsx)(MSCXOpts,{..." NP_C3 "})]}));", 1, 0 },
     { "get is_invalid_os_type(){return this.most_available_per_client_data.is_invalid_os_type}",
-      "get is_invalid_os_type(){return false}", 1, 0 },
+      "get is_invalid_os_type(){window.MSCXRefreshApp?.(this);return false}", 1, 0 },
     // Reminder banner for 32 bit Mac games
     { NP_C1 ".is_invalid_os_type&&(0," NP_C2 ".jsx)(" NP_C3 ",{})",
       "!" NP_C1 ".local_per_client_data?.installed&&"
@@ -1215,7 +1297,7 @@ static const np_gate_t g_gates_selecttool[] = {
       ".then(x=>x.BSuccess()?x.Body().toObject().default_tool_identifier||\"\":Promise.reject(\"result \"+x.GetEResult()))"
       ":Promise.reject(\"no transport\")};" NP_CX_PREFIX_ROW NP_C5 ".GetCompatTools=" NP_C6 ";", 1, 1 },
     { "get is_invalid_os_type(){return this.most_available_per_client_data.is_invalid_os_type}",
-      "get is_invalid_os_type(){return false}", 1, 0 },
+      "get is_invalid_os_type(){window.MSCXRefreshApp?.(this);return false}", 1, 0 },
     // Reminder banner for 32 bit Mac games
     { NP_C1 ".is_invalid_os_type&&(0," NP_C2 ".jsx)(" NP_C3 ",{})",
       "!" NP_C1 ".local_per_client_data?.installed&&"
@@ -1286,7 +1368,7 @@ static const np_gate_t g_gates_selecttool_ui[] = {
       ".then(x=>x.BSuccess()?x.Body().toObject().default_tool_identifier||\"\":Promise.reject(\"result \"+x.GetEResult()))"
       ":Promise.reject(\"no transport\")};" NP_CX_PREFIX_ROW NP_C5 ".GetCompatTools=" NP_C6 ";", 1, 1 },
     { "get is_invalid_os_type(){return this.most_available_per_client_data.is_invalid_os_type}",
-      "get is_invalid_os_type(){return false}", 1, 0 },
+      "get is_invalid_os_type(){window.MSCXRefreshApp?.(this);return false}", 1, 0 },
     { NP_C1 ".is_invalid_os_type&&(0," NP_C2 ".jsx)(" NP_C3 ",{})",
       "!" NP_C1 ".local_per_client_data?.installed&&"
       NP_C1 ".most_available_per_client_data?.is_invalid_os_type&&"
@@ -1371,7 +1453,7 @@ static const np_gate_t g_fixes[] = {
       "selectedOption:" NP_C1 "||\"" NP_FALLBACK_TOOL "\",",
       1, 0 },
     { "this.m_bServicesInitialized=!0,SteamClient.UI.NotifyAppInitialized()",
-      "this.m_bServicesInitialized=!0," NP_LAUNCH_MIGRATION ",SteamClient.UI.NotifyAppInitialized()", 1, 0 },
+      "this.m_bServicesInitialized=!0," NP_LAUNCH_MIGRATION "," NP_LIBRARY_REFRESH ",SteamClient.UI.NotifyAppInitialized()", 1, 0 },
     // Pr means macOS, td means Windows.
     // Steam Play makes every game count as available, so the Apple filter goes by oslist.
     // Games missing from appinfo.vdf, and other platforms, keep Steam's check.

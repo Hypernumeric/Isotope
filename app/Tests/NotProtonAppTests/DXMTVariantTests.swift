@@ -138,11 +138,11 @@ struct DXMTVariantTests {
     // Only the version labels are controlled by the test. Use actual package timestamps,
     // launcher bytes, clone, patching and destinations through the same entry as Status.
     @MainActor
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"] != nil &&
+    @Test(.enabled(if: PackagedFixture.archiveTestsRequested &&
                       ProcessInfo.processInfo.environment["ISOTOPE_PREVIOUS_PAYLOAD"] != nil))
     func packagedLauncherUpgrade() async throws {
         let env = ProcessInfo.processInfo.environment
-        let current = try InstallPayload.locate(root: URL(filePath: #require(env["ISOTOPE_PACKAGED_PAYLOAD"])))
+        let current = try InstallPayload.locate(root: PackagedFixture.payload())
         let prior = try InstallPayload.locate(root: URL(filePath: #require(env["ISOTOPE_PREVIOUS_PAYLOAD"])))
         let oldBytes = try Data(contentsOf: prior.run)
         let newBytes = try Data(contentsOf: current.run)
@@ -198,16 +198,18 @@ struct DXMTVariantTests {
         #expect(try setup(current, "2.0").stagedNothing)
     }
 
-    // Point ISOTOPE_PACKAGED_PAYLOAD at the signed app's payload, not the SwiftPM staging tree.
+    // Use the requested build mode, not the contents of the package under test.
+    // A missing private driver must fail, not silently turn a DXMT run into a stock one.
     @MainActor
-    @Test(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"] != nil),
-          arguments: ["runnerFirst", "dxmtFirst"])
+    @Test(.serialized, .enabled(if: PackagedFixture.archiveTestsRequested),
+          arguments: PackagedFixture.expectsDriver ? ["runnerFirst", "dxmtFirst"] : ["wineOnly"])
     func freshPackagedSetup(_ order: String) async throws {
         let env = ProcessInfo.processInfo.environment
-        let payload = URL(filePath: try #require(env["ISOTOPE_PACKAGED_PAYLOAD"]))
+        let payload = try PackagedFixture.payload()
         let wine = URL(filePath: try #require(env["ISOTOPE_WINE_ARCHIVE"]))
-        let dxmt = URL(filePath: try #require(env["ISOTOPE_DXMT_ARCHIVE"]))
-        let work = try scratchDirectory("packaged-dxmt")
+        let expected: GuidedSetup.Graphics = order == "wineOnly" ? .wine : .sharedDXMT
+        try #require(try GuidedSetup.graphics(in: payload) == expected)
+        let work = try scratchDirectory("packaged-setup")
         defer { try? fm.removeItem(at: work) }
         let runners = work.appending(path: "runners")
         let bridge = work.appending(path: "bridge")
@@ -220,8 +222,12 @@ struct DXMTVariantTests {
         let located = try BridgePayload.locate(root: payload.appending(path: "bridge"))
         _ = try BridgePayload.stage(located: located, bridge: bridge)
         let graphics = GraphicsBackends(plugins: work.appending(path: "plugins"), runners: runners, temporaryDirectory: work)
-        let layer = try #require(GraphicsBackends.layers.first { $0.id == "dxmt" })
-        if order == "dxmtFirst" { try await graphics.installDownloaded(layer, archive: dxmt) }
+        func installDXMT() async throws {
+            let archive = URL(filePath: try #require(env["ISOTOPE_DXMT_ARCHIVE"]))
+            let layer = try #require(GraphicsBackends.layers.first { $0.id == "dxmt" })
+            try await graphics.installDownloaded(layer, archive: archive)
+        }
+        if order == "dxmtFirst" { try await installDXMT() }
         let install = CrossOverSource.inspect(bundle: bundle)
         let shipped = try InstallPayload.locate(root: payload)
         let stock = SupportPaths.clonedRoot(forBuild: id, runners: runners)
@@ -238,16 +244,25 @@ struct DXMTVariantTests {
         try #require(build.id == id)
         #expect(first.variantCreated == (order == "dxmtFirst"))
         #expect(first.dxmtWarning == nil)
-        if order == "runnerFirst" { try await graphics.installDownloaded(layer, archive: dxmt) }
+        if order == "runnerFirst" { try await installDXMT() }
         let variant = work.appending(path: "variants/\(id)/dxmt-v0.80/CrossOver")
         #expect(graphics.dxmtWarning == nil)
-        try RunnerInstaller.verifyClone(build: build, root: variant)
-        #expect(RunnerPatcher.verify(build: build, root: variant, bridge: bridge).isEmpty)
-        #expect(try Digest.sha256(of: variant.appending(path: driver)) == DXMTVariant.v080.driver)
-        #expect(try Digest.sha256(of: stock.appending(path: driver)) == original)
-        for (dll, hash) in DXMTVariant.v080.dlls {
-            #expect(try Digest.sha256(of: variant.appending(path: "lib/wine/x86_64-windows/\(dll)")) == hash)
+        let runtime = expected == .wine ? stock : variant
+        try RunnerInstaller.verifyClone(build: build, root: runtime)
+        #expect(RunnerPatcher.verify(build: build, root: runtime, bridge: bridge).isEmpty)
+        func verifyGraphics() throws {
+            #expect(try Digest.sha256(of: stock.appending(path: driver)) == original)
+            if expected == .wine {
+                #expect(!fm.fileExists(atPath: variant.deletingLastPathComponent().path))
+                #expect(!fm.fileExists(atPath: bridge.appending(path: "winemac-dxmt-11.18.so").path))
+            } else {
+                #expect(try Digest.sha256(of: variant.appending(path: driver)) == DXMTVariant.v080.driver)
+                for (dll, hash) in DXMTVariant.v080.dlls {
+                    #expect(try Digest.sha256(of: variant.appending(path: "lib/wine/x86_64-windows/\(dll)")) == hash)
+                }
+            }
         }
+        try verifyGraphics()
         let installed = CompatToolList.installed(runners: runners, file: tools)
         try #require(installed.contains { $0.name == "notproton-\(id)" && $0.build == id })
         for tool in installed {
@@ -274,8 +289,7 @@ struct DXMTVariantTests {
                 #expect(fm.contentsEqual(atPath: script.path, andPath: run.path))
                 #expect(fm.isExecutableFile(atPath: run.path))
             }
-            #expect(try Digest.sha256(of: stock.appending(path: driver)) == original)
-            #expect(try Digest.sha256(of: variant.appending(path: driver)) == DXMTVariant.v080.driver)
+            try verifyGraphics()
             #expect(try prepare().stagedNothing)
         }
     }
@@ -395,11 +409,11 @@ struct DXMTVariantTests {
     // Missing-driver installation orders against the real packaged payload:
     // the driver is removed from a disposable bridge copy in both orders.
     @MainActor
-    @Test(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_PACKAGED_PAYLOAD"] != nil),
+    @Test(.serialized, .enabled(if: PackagedFixture.archiveTestsRequested),
           arguments: ["wine-then-dxmt", "dxmt-then-wine"])
     func missingDriverInstallationOrders(_ order: String) async throws {
         let env = ProcessInfo.processInfo.environment
-        let payload = URL(filePath: try #require(env["ISOTOPE_PACKAGED_PAYLOAD"]))
+        let payload = try PackagedFixture.payload()
         let wine = URL(filePath: try #require(env["ISOTOPE_WINE_ARCHIVE"]))
         let dxmt = URL(filePath: try #require(env["ISOTOPE_DXMT_ARCHIVE"]))
         let work = try scratchDirectory("dxmt-order")
@@ -415,7 +429,12 @@ struct DXMTVariantTests {
         let located = try BridgePayload.locate(root: payload.appending(path: "bridge"))
         _ = try BridgePayload.stage(located: located, bridge: bridge)
         let localDriver = bridge.appending(path: "winemac-dxmt-11.18.so")
-        try fm.removeItem(at: localDriver)
+        // A source-only build already omits the optional driver. A local
+        // build must stage the pinned file before simulating its absence.
+        if PackagedFixture.expectsDriver {
+            try #require(try Digest.sha256(of: localDriver) == DXMTVariant.v080.driver)
+            try fm.removeItem(at: localDriver)
+        }
         try #require(!fm.fileExists(atPath: localDriver.path))
         let graphics = GraphicsBackends(plugins: work.appending(path: "plugins"), runners: runners, temporaryDirectory: work)
         let layer = try #require(GraphicsBackends.layers.first { $0.id == "dxmt" })

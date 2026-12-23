@@ -11,6 +11,7 @@ permissions:
 
 env:
   SHELLCHECK_VERSION: "0.11.0"
+  SHELLCHECK_SHA256: "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
 
 jobs:
   scripts:
@@ -23,14 +24,15 @@ jobs:
       - name: Confirm a git checkout
         run: git rev-parse --is-inside-work-tree
 
-      # The runner image ships 0.9.0 and a working copy may have anything else.
-      # Versions disagree on which checks fire, so an unpinned tool makes the
-      # gate a property of the image rather than of the scripts.
+      # Use one verified release without replacing a system executable.
       - name: Install the pinned shellcheck
         run: |
           url=https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz
-          curl -fsSL "$url" | tar xJ -C "$RUNNER_TEMP"
-          sudo install "$RUNNER_TEMP/shellcheck-v$SHELLCHECK_VERSION/shellcheck" /usr/local/bin/shellcheck
+          archive="$RUNNER_TEMP/shellcheck.tar.xz"
+          curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$archive"
+          printf '%s  %s\n' "$SHELLCHECK_SHA256" "$archive" | sha256sum --check -
+          tar -xJf "$archive" -C "$RUNNER_TEMP" "shellcheck-v$SHELLCHECK_VERSION/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck-v$SHELLCHECK_VERSION" >> "$GITHUB_PATH"
 
       # Both lint targets skip when shellcheck is missing, which would report
       # success having read nothing
@@ -43,4 +45,6 @@ jobs:
         run: make scriptcheck
 
       - name: Lint the embedded run script
-        run: make runcheck
+        run: |
+          swiftc --version
+          make runcheck

@@ -3,7 +3,7 @@
 @@ -214,6 +214,34 @@
      if (data) pthread_mutex_unlock(&win_data_mutex);
  }
- 
+
 +/* DXMT v0.80 expects the client view in slot four, not Wine 11.18's slot three. */
 +extern WineContentView *dw_content_view(WineWindow *window);
 +struct dw_data { HWND hwnd; WineWindow *window; WineContentView *content, *client; struct macdrv_win_data *locked; };
@@ -32,6 +32,6 @@
 +} macdrv_functions = { NULL, dw_get, dw_release, NULL, NULL, NULL,
 +    macdrv_view_create_metal_view, macdrv_view_get_metal_layer, macdrv_view_release_metal_view, NULL };
 +
- 
+
  /***********************************************************************
   *              macdrv_get_cocoa_window

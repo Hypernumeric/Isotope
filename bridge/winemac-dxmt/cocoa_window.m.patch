@@ -3,7 +3,7 @@
 @@ -3654,6 +3654,14 @@
  }
  }
- 
+
 +WineContentView *dw_content_view(WineWindow *window);
 +WineContentView *dw_content_view(WineWindow *window)
 +{

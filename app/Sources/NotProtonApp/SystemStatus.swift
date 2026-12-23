@@ -24,6 +24,7 @@ struct StatusSnapshot: Sendable {
     var orphanedRunners: [String] = []
     var damagedRunners: [String] = []
     var installContent: DeploymentContent.Status = .unchecked
+    var setupGraphics: GuidedSetup.Graphics?
 
     static func capture(bundledVersion: String) -> StatusSnapshot {
         let installs = CrossOverSource.discover()
@@ -41,7 +42,8 @@ struct StatusSnapshot: Sendable {
             installedRunners: installed,
             orphanedRunners: RunnerStore.orphanedClones(),
             damagedRunners: RunnerStore.damagedClones(),
-            installContent: DeploymentContent.current(version: bundledVersion)
+            installContent: DeploymentContent.current(version: bundledVersion),
+            setupGraphics: try? GuidedSetup.graphics(in: InstallPayload.root())
         )
     }
 }
@@ -159,12 +161,12 @@ final class SystemStatus {
 
     func installGuided(_ plan: GuidedSetup, host: GuidedSetup.Host = .init()) async {
         guard canInstall, let snapshot, plan.matches(snapshot, app: SupportPaths.Steam.app) else {
-            if isIdle { outcome = nil; setFailure("Setup changed. Refresh Home and review the new settings.") }
+            if isIdle { outcome = nil; setFailure(String(localized: "Setup changed. Refresh Home and review the new settings.")) }
             return
         }
-        await perform(from: "Checking Isotope setup") { progress in
+        await perform(from: String(localized: "Checking Isotope setup")) { progress in
             try await plan.run(host: host, version: AppVersion.bundled, progress: progress)
-            return "Open Steam. In the game’s Properties → Compatibility, select Isotope, then press Play."
+            return String(localized: "Open Steam. In the game’s Properties → Compatibility, select Isotope, then press Play.")
         }
     }
 

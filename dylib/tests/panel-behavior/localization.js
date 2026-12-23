@@ -36,23 +36,23 @@ for (const form of Object.keys(FORMS)) {
       const feats = panel(emit, form, globals, {
         ready: '{"NOTPROTON_X":0}', feats: '[{k:"NOTPROTON_X",l:"X",on:"1",off:"",dep:"",d:""}]' });
       const fnodes = walk(feats.render({ details: details('') }));
-      assert(fnodes.some(n => n.props.label === t('Developer', '开发者', 'Developer')));
-      assert(fnodes.some(n => n.props.label === 'X' + t(' (not installed)', ' (未安装)', ' (not installed)')));
+      assert(fnodes.some(n => n.props.label === t('Developer', '开发者', 'Sviluppatore')));
+      assert(fnodes.some(n => n.props.label === 'X' + t(' (not installed)', ' (未安装)', ' (non installato)')));
       raw.props.onChange(true);
       assert.equal(written.at(-1).opts, 'NOTPROTON_RAW_CONTROLLERS=1 CX_GRAPHICS_BACKEND=dxmt %command%');
       const hud = nodes.find(n => n.props.label === t('Metal HUD', 'Metal 性能监视器', 'Metal HUD'));
       hud.props.onChange(true);
       assert.equal(written.at(-1).opts, 'MTL_HUD_ENABLED=1 CX_GRAPHICS_BACKEND=dxmt %command%');
       for (const [mode, ...labels] of [
-        ['compat-hint', 'Enable CrossOver under Properties > Compatibility to install and run the Windows version.',
-          '请在“属性 > 兼容性”中启用 CrossOver，以安装并运行 Windows 版本。',
-          'Abilita CrossOver in Proprietà > Compatibilità per installare e avviare la versione Windows.'],
+        ['compat-hint', 'Select Isotope under Properties > Compatibility to install and run the Windows version.',
+          '请在“属性 > 兼容性”中选择 Isotope，以安装并运行 Windows 版本。',
+          'Seleziona Isotope in Proprietà > Compatibilità per installare e avviare la versione Windows.'],
         ['image-files-label', 'Image Files (*.tga,*.png,*.exe)', '图像文件 (*.tga,*.png,*.exe)',
           'File immagine (*.tga,*.png,*.exe)'],
         ['library-windows-hint', 'Show only games that run on Windows and do not have a macOS version',
-          'Show only games that run on Windows and do not have a macOS version',
+          '仅显示能在 Windows 上运行且没有 macOS 版本的游戏',
           'Mostra solo i giochi che funzionano su Windows e non hanno una versione macOS'],
-        ['library-windows-summary', 'Runs on Windows, no Mac OS version', 'Runs on Windows, no Mac OS version',
+        ['library-windows-summary', 'Runs on Windows, no Mac OS version', '适用于 Windows，无 macOS 版本',
           'Funziona su Windows, nessuna versione macOS'],
       ]) {
         const src = execFileSync(emit, [mode], { encoding: 'utf8' });

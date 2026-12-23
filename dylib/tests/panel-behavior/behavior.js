@@ -219,6 +219,19 @@ for (const form of Object.keys(FORMS)) {
        'automatic selection shows auto and unrestricted rows');
   t.ok(!glabels('').includes('GbMatch'),
        'automatic selection hides a dxmt-only row');
+  t.ok(glabels('NOTPROTON_DXMT=1 CX_GRAPHICS_BACKEND=dxvk').includes('GbMatch'),
+       'an explicit per-game DXMT flag overrides the backend for plugin visibility');
+  t.ok(glabels('NOTPROTON_DXMT=1 NOTPROTON_DXVK=1').includes('GbExcl') &&
+       !glabels('NOTPROTON_DXMT=1 NOTPROTON_DXVK=1').includes('GbMatch'),
+       'DXVK wins when both per-game flags are set, as in the launcher');
+  t.ok(glabels('NOTPROTON_DXVK=bad NOTPROTON_DXMT=1').includes('GbAuto'),
+       'an invalid DXVK flag does not select DXMT implicitly');
+  const globals = { document: { documentElement: { lang: 'en' } },
+                    MSCXDefaultsData: { rosetta: { CX_GRAPHICS_BACKEND: 'dxmt', NOTPROTON_DXVK: '1' } } };
+  const { render: inherited } = panel(emit, form, globals, { ready: '{}', feats: GB });
+  const rows = toggles(walk(inherited({ details: details('') })));
+  t.ok(rows.includes('GbMatch') && !rows.includes('GbExcl'),
+       'only the supported backend setting can be inherited from runner defaults');
   const savedChain = ' NOTPROTON_GBM=1 NOTPROTON_GBD=1 NOTPROTON_GBG=1';
   const hidden = glabels('CX_GRAPHICS_BACKEND=dxvk' + savedChain);
   t.ok(glabels('CX_GRAPHICS_BACKEND=dxmt' + savedChain).includes('GbGrand'),

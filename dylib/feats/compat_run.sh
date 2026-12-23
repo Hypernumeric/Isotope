@@ -153,7 +153,7 @@ fi
 case "$np_build" in *[!A-Za-z0-9.-]*) np_build="" ;; esac
 np_display=$(sed -n 's/.*"display_name"[[:space:]]*"\(.*\)".*/\1/p' \
   "$np_tool_dir/compatibilitytool.vdf" 2>/dev/null | head -1) || np_display=""
-[ -n "$np_display" ] || np_display="CrossOver build ${np_build:-unknown}"
+[ -n "$np_display" ] || np_display="Wine build ${np_build:-unknown}"
 CX_ROOT="$np_support/runners/crossover-$np_build/CrossOver"
 np_profile_id=-
 np_profile_audio=-
@@ -552,9 +552,13 @@ np_profile_dialog() {
 on run argv
   if (item 1 of argv) is "rebuild" then
     set answer to display alert "Prefix rebuild failed!" message ("Check notproton-run.log at " & (item 2 of argv) & ".") as critical buttons {"Open Log", "OK"} default button "OK"
-  else if (item 1 of argv) is "cloud" then
-    set detail to (item 3 of argv) & return & return & "Both copies will be backed up before any changes are made. Your selection may be synced to Steam Cloud."
-    set answer to display dialog detail with title "Which copy would you like to keep?" buttons {"Cancel", "Cloud copy", "Local copy"} default button "Cancel" cancel button "Cancel" with icon caution
+  else if (item 1 of argv) is "cloud" or (item 1 of argv) is "steam" then
+    set detail to (item 3 of argv) & return & return & "Isotope will back up both copies, then replace the other copy with the one you choose. Steam may upload your choice to Steam Cloud."
+    if (item 1 of argv) is "cloud" then
+      set answer to display dialog detail with title "Which copy would you like to keep?" buttons {"Cancel", "Cloud copy", "Local copy"} default button "Cancel" cancel button "Cancel" with icon caution
+    else
+      set answer to display dialog detail with title "Which copy would you like to keep?" buttons {"Cancel", "Steam copy", "Local copy"} default button "Cancel" cancel button "Cancel" with icon caution
+    end if
   else
     return "Cancel"
   end if
@@ -637,7 +641,7 @@ APPLESCRIPT
   esac
   executable=$(cat "$np_support/app-executable" 2>/dev/null) || executable=""
   if [ ! -x "$executable" ]; then
-    show_alert "Couldn't find the NotProton app" "The prefix wasn't rebuilt and the game wasn't launched, because the NotProton app was moved or deleted since it was installed, or was installed from a disk image or Downloads. Move NotProton to Applications, open it and click Install again, then launch the game."
+    show_alert "Couldn't find Isotope" "The prefix was not rebuilt and the game did not launch. Open Isotope from Applications and check setup in Home."
     exit 1
   fi
   if ! run_rebuild "$executable" "$backup"; then
@@ -667,10 +671,10 @@ refuse_foreign_prefix() {
   esac
   have=$(prefix_machine) || return 0
   [ "$have" = "$want" ] && return 0
-  echo "=== prefix ntdll is $have and this compatibility tool wants $want, rebuild the prefix in NotProton ===" >> "$log" 2>&1 || true
+  echo "=== prefix ntdll is $have and this compatibility tool wants $want, rebuild the prefix in Isotope ===" >> "$log" 2>&1 || true
   had_tool=$(tool_name "$have")
   want_tool=$(tool_name "$want")
-  explanation="$had_tool prefixes cannot be used with versions of CrossOver that run through $want_tool unless they are rebuilt."
+  explanation="$had_tool prefixes cannot be used with Wine builds that run through $want_tool unless they are rebuilt."
   # note_other_build read the build that set up the prefix.
   case "$have:$had_display" in
     aa64:?* | 8664:?*)
@@ -679,7 +683,7 @@ refuse_foreign_prefix() {
   esac
   rebuild_prefix "This game needs its prefix rebuilt" "$explanation
 
-Do you want to rebuild the prefix for $(running_name "$np_display" "$want_tool")? Your save games will be preserved and not lost."
+Do you want to rebuild the prefix for $(running_name "$np_display" "$want_tool")? Back up saves first. Only Backup & Rebuild Prefix keeps a copy of the old prefix."
 }
 
 last_wine_build() {
@@ -691,12 +695,12 @@ last_wine_build() {
   case "$updated" in '' | *[!0-9]*) return 0 ;; esac
   [ "$updated" = "$(stat -f %m "$CX_ROOT/share/wine/wine.inf" 2>/dev/null)" ] && return 0
   had_build=other
-  had_display="another version of CrossOver"
+  had_display="another Wine build"
   for inf in "$np_support"/runners/crossover-*/CrossOver/share/wine/wine.inf; do
     [ "$(stat -f %m "$inf" 2>/dev/null)" = "$updated" ] || continue
     if [ "$had_build" != other ]; then
       had_build=other
-      had_display="another version of CrossOver"
+      had_display="another Wine build"
       break
     fi
     had_build=${inf#"$np_support/runners/crossover-"}
@@ -730,7 +734,7 @@ note_other_build() {
     rm -f "$switch"
     # Only a build the game is known to have run on can be blamed for a crash after the switch.
     if [ "$(head -1 "$STEAM_COMPAT_DATA_PATH/notproton-healthy" 2>/dev/null)" = "$had_build" ]; then
-      printf '%s\n%s\n0\n' "$had_build" "${had_display:-CrossOver build $had_build}" > "$switch" 2>/dev/null || true
+      printf '%s\n%s\n0\n' "$had_build" "${had_display:-Wine build $had_build}" > "$switch" 2>/dev/null || true
     fi
   fi
 }
@@ -794,7 +798,7 @@ offer_switch_rebuild() {
   rebuild_prefix "This game may need its prefix rebuilt" \
     "Something appears to have gone wrong the last time you ran this game! Rebuilding the prefix may fix it.
 
-Rebuild your prefix for $(running_name "$np_display" "$(tool_name "$now_arch")")? Your save games will be preserved and not lost." \
+Rebuild your prefix for $(running_name "$np_display" "$(tool_name "$now_arch")")? Back up saves first. Only Backup & Rebuild Prefix keeps a copy of the old prefix." \
     "Launch Without Rebuilding"
 }
 
@@ -1168,8 +1172,8 @@ import_prefix_settings() {
 
 stage_step="runner check"
 if [ -z "$np_build" ] || [ ! -d "$CX_ROOT/lib/wine" ]; then
-  echo "=== build ${np_build:-(none recorded)} behind this compatibility tool is not set up, set it up in NotProton ===" >> "$log" 2>&1 || true
-  show_alert "CrossOver is not set up" "The CrossOver build behind $(alert_safe "$np_display") is not set up. Set it up in NotProton, or pick another compatibility tool for this game."
+  echo "=== build ${np_build:-(none recorded)} behind this compatibility tool is not set up, set it up in Isotope ===" >> "$log" 2>&1 || true
+  show_alert "Compatibility tool is not set up" "The Wine build for $(alert_safe "$np_display") is not set up. Check Home in Isotope, or pick another compatibility tool for this game."
   exit 1
 fi
 echo "runner: build $np_build ($np_display) at $CX_ROOT" >> "$log" 2>&1 || true
@@ -1623,7 +1627,7 @@ if [ -n "$STEAM_COMPAT_DATA_PATH" ]; then
   seed_prefix_from_template
   stage_step="profile layout"
   if ! lay_out_proton_profile; then
-    show_alert "Saved-game folders need attention" "NotProton left the conflicting files in place. Open this prefix's notproton-run.log for details before trying again."
+    show_alert "Saved-game folders need attention" "Isotope left the conflicting files in place. Open this prefix's notproton-run.log for details before trying again."
     exit 1
   fi
   [ "$verb" != waitforexitandrun ] || echo "video: RetinaMode=${NOTPROTON_RETINA:-0}" >> "$log" 2>&1 || true
@@ -1642,7 +1646,7 @@ bridge_src="$np_support/bridge"
 prefix_steam="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
 verify_runner() {
   if [ ! -d "$bridge_src/wine/$np_build" ]; then
-    echo "=== no patched ntdll for build $np_build in the bridge, set it up in NotProton ===" >> "$log" 2>&1 || true
+    echo "=== no patched ntdll for build $np_build in the bridge, set it up in Isotope ===" >> "$log" 2>&1 || true
     return
   fi
   for arch in x86_64-windows i386-windows aarch64-windows; do
@@ -1650,9 +1654,9 @@ verify_runner() {
     live="$CX_ROOT/lib/wine/$arch/ntdll.dll"
     [ -f "$staged" ] || continue
     if [ ! -f "$live" ]; then
-      echo "=== runner has no $arch ntdll, set up the runner in NotProton ===" >> "$log" 2>&1 || true
+      echo "=== runner has no $arch ntdll, set up the runner in Isotope ===" >> "$log" 2>&1 || true
     elif ! cmp -s "$staged" "$live"; then
-      echo "=== runner $arch ntdll is not the patched copy, set up the runner in NotProton ===" >> "$log" 2>&1 || true
+      echo "=== runner $arch ntdll is not the patched copy, set up the runner in Isotope ===" >> "$log" 2>&1 || true
     fi
   done
   for arch in i386-windows x86_64-windows "${wine_unix##*/}"; do
@@ -1661,7 +1665,7 @@ verify_runner() {
       *) name="lsteamclient.dll" ;;
     esac
     [ -f "$CX_ROOT/lib/wine/$arch/$name" ] && continue
-    echo "=== runner is missing $arch/$name, set up the runner in NotProton ===" >> "$log" 2>&1 || true
+    echo "=== runner is missing $arch/$name, set up the runner in Isotope ===" >> "$log" 2>&1 || true
   done
 }
 install_lsteamclient_trigger() {
@@ -1796,7 +1800,7 @@ if [ -d "$bridge_src" ] && [ -n "$WINEPREFIX" ]; then
       fi
     done
     if [ "$unstaged" -eq 1 ]; then
-      show_alert "Steam files could not be copied" "NotProton could not copy a file into this game's prefix. Open this prefix's notproton-run.log for details."
+      show_alert "Steam files could not be copied" "Isotope could not copy a file into this game's prefix. Open this prefix's notproton-run.log for details."
       exit 1
     fi
   fi
@@ -1809,7 +1813,7 @@ if [ -d "$bridge_src" ] && [ -n "$WINEPREFIX" ]; then
   done
   verify_runner
   if ! install_lsteamclient_trigger; then
-    show_alert "Steam files could not be copied" "NotProton could not copy a file into this game's prefix. Open this prefix's notproton-run.log for details."
+    show_alert "Steam files could not be copied" "Isotope could not copy a file into this game's prefix. Open this prefix's notproton-run.log for details."
     exit 1
   fi
   install_legacy_steam_dll
@@ -1939,7 +1943,7 @@ my $reg=text("$prefix/user.reg");
 my $split=($ENV{ISOTOPE_CLOUD_LAYOUT}//'') eq 'split';
 my $cloud_users=$split ? "$steam/steamapps/compatdata/$app/pfx/drive_c/users" : $users;
 my $context=sha256_hex($base,$prefix,$cloud_users,$vdf);
-my (@rows,%seen);
+my (@rows,%seen,%document_backups);
 while ($vdf =~ /^\s*"([^"\r\n]+)"\s*\{([^{}]*)\}/mg) {
     my ($rel,$block)=($1,$2);
     my %fields;
@@ -1957,17 +1961,41 @@ while ($vdf =~ /^\s*"([^"\r\n]+)"\s*\{([^{}]*)\}/mg) {
     unless (index(lc($reg),lc('="'.$win.'"'))>=0) { warn "No verified Wine root $root; skipped\n"; next; }
     die "Duplicate cloud target\n" if $seen{lc "$sub/$rel"}++;
     my ($s,$w,$ac)=("$cloud_users/steamuser/$sub/$rel","$users/$who/$sub/$rel","$base/ac/$root/$rel");
+    # Wine normally links Documents to the account home. Never follow the
+    # link for I/O: pin the exact account directory and validate it separately.
+    my $shared_docs=0;
+    if ($root eq 'WinMyDocuments' && folder("$users/$who",0) && -l "$users/$who/Documents") {
+        my $home=(getpwuid($<))[7];
+        my $docs="$home/Documents";
+        die "Unverified Wine Documents directory\n" unless $home && $home ne '/'
+            && readlink("$users/$who/Documents") eq $docs && folder($docs,0) && -O $docs
+            && $rel =~ m{.*/.} && $rel !~ m{(?:^|/)\.};
+        $w="$docs/$rel";
+        $document_backups{$w}="/$who/Documents/$rel";
+        $shared_docs=1;
+    }
     for my $file ($s,$w) {
         my $marker=dirname($file).'/steam_autocloud.vdf';
         if (fingerprint($marker) eq '-') {
-            die "Missing Steam account marker in split profile\n" if $split && $file eq $s;
+            die "Missing Steam account marker\n" if ($split || $shared_docs) && $file eq $s;
             next;
         }
-        my @owners=text($marker) =~ /"accountid"\s+"(\d+)"/ig;
-        die "Steam save account mismatch\n" unless @owners==1 && $owners[0] eq $accounts[0];
+        # Match the complete marker, not an example in a comment or just
+        # the first well-formed account in an ambiguous file.
+        my $record=text($marker);
+        $record =~ s/\A\xef\xbb\xbf//;
+        $record=$1 if $record =~ /\A\s*"steam_autocloud(?:\.vdf)?"\s*\{([^{}]*)\}\s*\z/i;
+        die "Steam save account mismatch\n" unless
+            $record =~ /\A\s*"accountid"\s+"([0-9]+)"\s*\z/i && $1 eq $accounts[0];
     }
     my ($sh,$wh)=(fingerprint($s),fingerprint($w));
     die "Missing tracked Steam file in split profile\n" if $split && $sh eq '-';
+    if ($shared_docs) {
+        die "Missing tracked Documents save\n" if $sh eq '-';
+        die "Unverified Documents source\n" if !$finish && $wh eq '-'
+            && (fingerprint($s,1) ne $fields{sha} || -s $s != $fields{size});
+        $context=sha256_hex($context,$w);
+    }
     my $source=$s;
     # A missing Steam file plus unverified local progress is not an empty slot.
     if (!$finish && $sh eq '-' && $wh ne '-' && fingerprint($ac) eq '-') {
@@ -1978,22 +2006,25 @@ while ($vdf =~ /^\s*"([^"\r\n]+)"\s*\{([^{}]*)\}/mg) {
         $source=$ac;
     }
     my $ch=fingerprint($source);
-    my $detail='';
+    my ($detail,$provenance)=('','');
     if (!$finish && $ch ne '-' && $wh ne '-' && $ch ne $wh) {
         my $kind=$rel =~ m{(?:^|/)Input\.ini$}i ? 'Control Settings'
-                : $rel =~ /\.sav$/i ? 'Game Progress' : 'Game File';
+                : $rel =~ /\.(?:sav|sl2)$/i ? 'Game Progress' : 'Game File';
         my @local=stat $w or die "Cannot inspect local copy\n";
         my @cloud=stat $source or die "Cannot inspect Steam copy\n";
         my $title=$ENV{NP_CLOUD_TITLE}; $title =~ s/[\x00-\x1f\x7f]/ /g;
         my $name=File::Basename::basename($rel);
-        my $what=$kind eq 'Control Settings' ? 'settings differ from your Steam Cloud settings'
-               : $kind eq 'Game Progress' ? 'save differs from your Steam Cloud save'
-               : 'file differs from your Steam Cloud file';
-        my $cloud_label=fingerprint($source,1) eq $fields{sha} ? 'Last synced with Steam Cloud' : 'Steam sync folder (sync not verified)';
+        my $verified=$cloud[7]==$fields{size} && fingerprint($source,1) eq $fields{sha};
+        $provenance=$verified ? 'cloud' : 'steam';
+        my $what=$kind eq 'Control Settings' ? 'settings differ'
+               : $kind eq 'Game Progress' ? 'save differs' : 'file differs';
+        $what.=$verified ? ' from your Steam Cloud copy' : ' from the copy in the Steam sync folder';
+        my $remote=$verified ? 'Cloud' : 'Steam';
+        my $cloud_label=$verified ? 'Last synced with Steam Cloud (per Steam on this Mac)' : 'Steam sync folder (sync not verified)';
         # UTF-8 separators expressed as bytes for the ASCII launcher embedder.
         my $dot=" \xc2\xb7 "; my $dash=" \xe2\x80\x94 ";
         $detail="$title\n$kind$dot$name\n\nYour local $what. Choose which version you want to use.";
-        for my $entry (['Local',$local[9],$local[7],$cloud[9]],['Cloud',$cloud[9],$cloud[7],$local[9]]) {
+        for my $entry (['Local',$local[9],$local[7],$cloud[9]],[$remote,$cloud[9],$cloud[7],$local[9]]) {
             my ($label,$time,$bytes,$other)=@$entry;
             my $date=POSIX::strftime('%Y-%m-%d %H:%M:%S %Z',localtime($time));
             my $size=$bytes==1 ? '1 byte' : "$bytes bytes";
@@ -2005,7 +2036,7 @@ while ($vdf =~ /^\s*"([^"\r\n]+)"\s*\{([^{}]*)\}/mg) {
             $detail.="\n\n$label copy$dash$where\n$date$dot$size".($time>$other ? $dot.'Newer' : '');
         }
     }
-    push @rows,[$rel,$s,$w,$source,$sh,$wh,$ch,$detail];
+    push @rows,[$rel,$s,$w,$source,$sh,$wh,$ch,$detail,$provenance];
 }
 unavailable() unless @rows;
 sub signature { return sha256_hex($context,map { fingerprint($_->[1]) } @rows); }
@@ -2020,7 +2051,7 @@ for my $row (@rows) {
     if ($finish || $ch eq '-') { ($winner,$hash)=($w,$wh); }
     elsif ($ch ne $wh && $wh ne '-') {
         if (!defined($answers) || length($answers)==length($choices)) {
-            print "review:$review:$row->[7]\n";exit 0;
+            print "review:$review:$row->[8]:$row->[7]\n";exit 0;
         }
         my $choice=substr($answers,length($choices),1);die unless $choice =~ /^[sw]$/;
         $choices.=$choice;
@@ -2039,7 +2070,12 @@ if (@changes) {
         my ($src,$hash,$dst,$old)=@$op;
         for my $pair ([$src,$hash],[$dst,$old]) {
             my ($file,$expected)=@$pair;next if $expected eq '-';
-            my $save=$backup.($file =~ m{^\Q$users\E/} ? substr($file,length($users)) : $file =~ m{^\Q$cloud_users\E/} ? substr($file,length($cloud_users)) : '/cache'.substr($file,length($base)));
+            my $relative=$document_backups{$file} // (
+                $file =~ m{^\Q$users\E/} ? substr($file,length($users)) :
+                $file =~ m{^\Q$cloud_users\E/} ? substr($file,length($cloud_users)) :
+                $file =~ m{^\Q$base\E/} ? '/cache'.substr($file,length($base)) :
+                die "Unknown cloud backup root\n");
+            my $save=$backup.$relative;
             folder(dirname($save),1);
             die "Source changed\n" unless fingerprint($file) eq $expected;
             copy($file,$save) or die "Backup failed\n" unless -e $save;
@@ -2069,7 +2105,7 @@ CLOUD_SYNC
 } # end cloud sync
 np_cloud_decision() {
   [ "$verb" = waitforexitandrun ] || return 1
-  np_profile_dialog cloud "$app_id" "$1"
+  np_profile_dialog "$2" "$app_id" "$1"
 }
 np_cloud_prepare() {
   cloud_snapshot=$(np_cloud_sync prepare) || return 1
@@ -2077,10 +2113,13 @@ np_cloud_prepare() {
   while [ "${cloud_snapshot%%:*}" = review ]; do
     details=${cloud_snapshot#review:}
     review_id=${details%%:*}
-    choice=$(np_cloud_decision "${details#*:}") || return 2
-    case "$choice" in
-      'Cloud copy') cloud_choices=${cloud_choices}s ;;
-      'Local copy') cloud_choices=${cloud_choices}w ;;
+    prompt=${details#*:}
+    provenance=${prompt%%:*}
+    case "$provenance" in cloud|steam) ;; *) return 1 ;; esac
+    choice=$(np_cloud_decision "${prompt#*:}" "$provenance") || return 2
+    case "$provenance:$choice" in
+      'cloud:Cloud copy'|'steam:Steam copy') cloud_choices=${cloud_choices}s ;;
+      'cloud:Local copy'|'steam:Local copy') cloud_choices=${cloud_choices}w ;;
       *) return 2 ;;
     esac
     cloud_snapshot=$(np_cloud_sync prepare "$review_id" "$cloud_choices") || return 1

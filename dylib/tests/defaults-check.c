@@ -80,6 +80,11 @@ static void valid_cases(void) {
           !valid(NP_DEFAULTS_ROSETTA, "CX_GRAPHICS_BACKEND=auto") &&
           !valid(NP_DEFAULTS_ROSETTA, "CX_GRAPHICS_BACKEND=vulkan"),
           "Automatic and unknown backends are not saved");
+    check(!valid(NP_DEFAULTS_ROSETTA, "NOTPROTON_DXMT=1") &&
+          !valid(NP_DEFAULTS_ROSETTA, "NOTPROTON_DXVK=1") &&
+          !valid(NP_DEFAULTS_FEX, "NOTPROTON_DXMT=1") &&
+          !valid(NP_DEFAULTS_FEX, "NOTPROTON_DXVK=1"),
+          "per-game graphics flags cannot become runner defaults");
     check(!valid(NP_DEFAULTS_FEX, "ROSETTA_ADVERTISE_AVX=1") &&
           !valid(NP_DEFAULTS_FEX, "D3DM_ENABLE_METALFX=1") &&
           !valid(NP_DEFAULTS_ROSETTA, "FEX_X87REDUCEDPRECISION=1") &&

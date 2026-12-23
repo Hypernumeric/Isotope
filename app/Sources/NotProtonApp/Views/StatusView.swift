@@ -199,11 +199,9 @@ struct StatusView: View {
                 guard !wine.isBusy, !layers.isBusy else { return }
                 Task { await status.installGuided(plan) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { plan in
-            let source = plan.wine.map { "Use WineHQ Staging 11.18 at \($0.path)." }
-                ?? "Download WineHQ Staging 11.18 to ~/Applications."
-            Text("\(source) Download DXMT and Steam components, then modify and re-sign \(plan.app.path) to add Isotope. macOS may ask for controller permission again. Keep Steam closed until setup finishes. You can restore Steam with Repair Steam.")
+            Text(verbatim: plan.confirmation)
         }
         .confirmationDialog(
             String(localized: "Block Steam client updates?"),
@@ -324,13 +322,15 @@ struct StatusView: View {
                     ) { Task { await status.chooseSteam() } }
                 )
                 if let plan {
-                    StatusRow(title: "Isotope", value: "WineHQ Staging 11.18 and DXMT",
-                              action: StatusAction(label: "Set Up Isotope", isProminent: true,
+                    StatusRow(title: "Isotope", value: plan.graphics.label,
+                              action: StatusAction(label: String(localized: "Set Up Isotope"), isProminent: true,
                                                    isEnabled: status.canInstall && !wine.isBusy && !layers.isBusy) {
                                   pendingSetup = plan
                               })
                 } else if !firstInstall {
                     steamRow(snapshot.steam, payload: snapshot.payload)
+                } else if snapshot.setupGraphics == nil {
+                    StatusRow(title: "Isotope", value: String(localized: "Isotope’s setup files are incomplete. Rebuild or replace the app."), tone: .bad)
                 }
                 if snapshot.steamRunning {
                     StatusRow(
@@ -352,16 +352,23 @@ struct StatusView: View {
                 }
             }
 
-            if firstInstall {
+            if firstInstall, snapshot.setupGraphics != nil {
                 Section {
                     DisclosureGroup("Manual setup and repair", isExpanded: $showManualSetup) {
                         if !snapshot.steamRunning {
-                            StatusRow(title: "Manual installation", value: "Choose components separately.",
+                            StatusRow(title: String(localized: "Manual installation"), value: String(localized: "Choose components separately."),
                                       action: installAction(prominent: false))
                         }
                     }
                 } footer: {
-                    Text("Set Up Isotope includes WineHQ and DXMT. After setup, select Isotope in the game’s Steam compatibility settings.")
+                    switch snapshot.setupGraphics {
+                    case .wine:
+                        Text("This build uses standard WineHQ graphics. Some games require DXMT, which is not included.")
+                    case .sharedDXMT:
+                        Text("Set Up Isotope includes WineHQ and DXMT. After setup, select Isotope in the game’s Steam compatibility settings.")
+                    case nil:
+                        EmptyView()
+                    }
                 }
             }
             if !firstInstall || showManualSetup {
@@ -640,12 +647,21 @@ struct StatusView: View {
         }
     }
 
+    private var dxmtDetail: String? {
+        if let warning = layers.dxmtWarning { return warning }
+        switch status.snapshot?.setupGraphics {
+        case .sharedDXMT: return String(localized: "Recommended for Isotope with WineHQ Staging 11.18.")
+        case .wine: return String(localized: "This download does not include the driver needed for the shared DXMT runtime.")
+        case nil: return nil
+        }
+    }
+
     private func graphicsRow(_ layer: GraphicsLayer) -> some View {
         StatusRow(
             title: layer.title,
             value: layerValue(layer),
             tone: layerTone(layer),
-            detail: layer.id == "dxmt" ? (layers.dxmtWarning ?? String(localized: "Recommended for Isotope with WineHQ Staging 11.18.")) : layer.note,
+            detail: layer.id == "dxmt" ? dxmtDetail : layer.note,
             action: StatusAction(
                 label: String(localized: "Download"),
                 isEnabled: status.canInstall && !layers.isBusy
@@ -665,7 +681,11 @@ struct StatusView: View {
         case .failed(let message):
             return message
         case nil:
-            return layer.summary
+            switch layer.id {
+            case "dxmt": return String(localized: "Direct3D 10/11 through Metal.")
+            case "dxvk": return String(localized: "Direct3D 10/11 through Vulkan.")
+            default: return layer.summary
+            }
         }
     }
 

@@ -795,6 +795,14 @@ static void installed_fn_cases(void) {
     check(np_compat_app_mapping(manager, 7) == NULL, "an entry naming nothing reports no mapping");
 
     np_compat_set_mapping_fn((uintptr_t)stub_set_mapping);
+    g_get_wildcard = NULL;
+    check(!np_compat_can_refresh(manager, 7), "missing wildcard lookup prevents replay");
+    np_compat_set_wildcard_fn((uintptr_t)stub_find_mapping);
+    check(np_compat_can_refresh(manager, 7), "ordinary mapping can refresh");
+    stub_mapping_entry[1] = "custom";
+    check(!np_compat_can_refresh(manager, 7), "custom configuration survives automatic refresh");
+    stub_mapping_entry[1] = NULL;
+    g_get_wildcard = NULL;
     last_priority = 0;
     np_compat_map_tool(manager, 7, "notproton");
     check(last_appid == 7 && last_priority == COMPAT_MAPPING_PRIORITY_APP,

@@ -1,10 +1,10 @@
-name: release
+name: Verify release candidate
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to release
+        description: Version to verify (no publication)
         required: true
         type: string
 
@@ -14,25 +14,5 @@ permissions:
 jobs:
   build:
     uses: ./.github/workflows/app.yml
-
-  release:
-    name: verify release
-    needs: build
-    runs-on: [self-hosted, macOS]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: NotNotProton
-          path: release
-
-      - name: Verify the archive
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          ditto -x -k release/NotNotProton.zip release/extracted
-          codesign --verify --strict release/extracted/NotNotProton.app
-          actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' release/extracted/NotNotProton.app/Contents/Info.plist)
-          test "$actual" = "$VERSION"
-          make -s mincheck APP_BUNDLE=release/extracted/NotNotProton.app
+    with:
+      version: ${{ inputs.version }}

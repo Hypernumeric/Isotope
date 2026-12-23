@@ -865,6 +865,14 @@ typedef void (*fn_SetCompatToolMapping)(void *compat_mgr, uint32_t appid,
                                         uint32_t priority);
 static fn_SetCompatToolMapping g_set_mapping;
 
+// The normal selector clears config; never do that automatically.
+bool np_compat_can_refresh(void *mgr, uint32_t appid) {
+    if (!mgr || !appid || !g_find_mapping || !g_get_wildcard || !g_set_mapping)
+        return false;
+    const char *const *entry = g_find_mapping(mgr, appid);
+    return !entry || !entry[1] || !entry[1][0];
+}
+
 void np_compat_set_mapping_fn(uintptr_t set_compat_tool_mapping) {
     g_set_mapping = (fn_SetCompatToolMapping)set_compat_tool_mapping;
 }

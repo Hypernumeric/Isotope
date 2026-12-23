@@ -55,10 +55,10 @@ struct ProfileEditorView: View {
         switch input {
         case .proposal(let text):
             request = previewRequest(text)
-            message = "Invalid proposal JSON"
+            message = String(localized: "Invalid proposal JSON")
         case .rollback(let id):
             request = rollbackRequest(id)
-            message = "Backup ID must be 64 hex characters"
+            message = String(localized: "Backup ID must be 64 hex characters")
         }
         guard let request else {
             model.resetDraftFeedback(error: message)
@@ -71,7 +71,7 @@ struct ProfileEditorView: View {
         switch id {
         case 816090: "Space Hulk: Deathwing – Enhanced Edition"
         case 2272360: "Dawn of War IV"
-        default: "Steam App \(id)"
+        default: String(localized: "Steam App \(String(id))")
         }
     }
 
@@ -85,8 +85,8 @@ struct ProfileEditorView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(Self.title(game.appid)).fontWeight(.medium)
                                 let runner = game.runner == "winehq-staging-11.18" ? "WineHQ Staging 11.18" : game.runner
-                                let graphics = game.renderer?.uppercased() ?? "No graphics override"
-                                let audio = game.audio == nil ? "Default audio" : "XAudio 2.7 fix"
+                                let graphics = game.renderer?.uppercased() ?? String(localized: "No graphics override")
+                                let audio = game.audio == nil ? String(localized: "Default audio") : String(localized: "XAudio 2.7 fix")
                                 Text("\(runner) · \(graphics) · \(audio)")
                                     .font(.callout).foregroundStyle(.secondary)
                             }

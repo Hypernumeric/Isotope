@@ -67,8 +67,9 @@ const fieldButton = (ns, re) => { const f = settingsRow(ns, re); return f && f.p
 const field = (ns, label) => ns.find(x => x.type === 'FieldDropdown' && x.props.label === label);
 const row = (ns, label) => ns.find(x => x.type === 'Toggle' && x.props.label === label);
 
-function openPage(form, builds, { tool, reply, data, pluginHome } = {}) {
+function openPage(form, builds, { tool, reply, data, pluginHome, lang = 'en' } = {}) {
   const g = data ? { document: { documentElement: { lang: 'en' } } } : globalsWith(SAVED);
+  g.document.documentElement.lang = lang;
   if (builds) g.MSCXBuilds = JSON.parse(JSON.stringify(builds));
   if (tool !== undefined) g.MSCXDefaultTool = tool;
   const h = hooks();
@@ -99,6 +100,15 @@ function refusalCases(form) {
     const one = notice();
     t.ok(one && one.props.label === 'A plugin was not loaded' &&
       one.props.description[0].props.children === first + ': Missing plugin key', 'literal filename and reason');
+    for (const [lang, message, reason] of [
+      ['zh-CN', '有 1 个插件未加载', '缺少插件键名'],
+      ['it-IT', 'Un plugin non è stato caricato', 'Chiave del plugin mancante'],
+    ]) {
+      const localized = openPage(form, BUILDS, { pluginHome, lang }).r().find(x =>
+        x.type === 'Field' && x.props.label === message);
+      t.ok(localized && localized.props.description[0].props.children === first + ': ' + reason,
+           `${lang}: translated refusal preserves the literal filename`);
+    }
     for (let i = 1; i < 9; ++i) fs.writeFileSync(path.join(dir, `0${i}.conf`), 'name=\n');
     const many = notice();
     const lines = many ? many.props.description.map(x => x.props.children) : [];
@@ -108,18 +118,42 @@ function refusalCases(form) {
   return t.failed;
 }
 
+async function localizedCases(form) {
+  if (form === 'component') return 0;
+  const t = runner(form + ' localized defaults');
+  const wine = { id: 'isotope-proton', runner: 'rosetta', label: 'Isotope', override: null };
+  for (const [lang, title, tool, label, button, done] of [
+    ['zh-CN', '默认兼容性设置', '兼容性工具', '设为所有 Rosetta 兼容性工具的默认设置', '应用',
+     '已应用。所有 Rosetta 兼容性工具现在都使用这些设置。'],
+    ['it-IT', 'Impostazioni di compatibilità predefinite', 'Strumento di compatibilità',
+     'Imposta come predefinite per tutti gli strumenti di compatibilità Rosetta', 'Applica',
+     'Impostazioni applicate a tutti gli strumenti di compatibilità Rosetta.'],
+  ]) {
+    const { r, sent } = openPage(form, [wine], { lang });
+    const section = r().find(n => n.type === 'Section' && n.props.label === title);
+    const apply = () => r().find(n => n.type === 'Field' && n.props.label === label);
+    t.ok(section && field(r(), tool)?.props.selectedOption === wine.id, `${lang}: Isotope and defaults labels`);
+    t.ok(apply()?.props.children.props.children === button, `${lang}: localized Apply`);
+    apply()?.props.children.props.onClick(); await settle(); await settle();
+    t.ok(sent.length === 1 && sent[0].route === 'NotProton.ApplyToolDefaults#1' && sent[0].text === wine.id,
+         `${lang}: localization does not change the command or tool ID`);
+    t.ok(apply()?.props.description === done, `${lang}: localized result`);
+  }
+  return t.failed;
+}
+
 function oneKindCases(form) {
   const t = runner(form + ' one kind');
   if (form === 'component') return t.failed;
   const label = ns => (ns.find(x => x.type === 'Field' && /^Apply as defaults/.test(x.props.label)) || {}).props;
 
   let { r } = openPage(form, BUILDS.filter(x => x.runner === 'rosetta'));
-  t.ok(label(r()).label === 'Apply as defaults for all CrossOver Compatibility Tools',
-       `only Rosetta installed says CrossOver (${label(r()).label})`);
+  t.ok(label(r()).label === 'Apply as defaults for all Rosetta Compatibility Tools',
+       `a single runner is named without assuming a product (${label(r()).label})`);
 
   ({ r } = openPage(form, BUILDS.filter(x => x.runner === 'fex')));
   t.ok(row(r(), X87), 'only FEX installed opens on FEX');
-  t.ok(label(r()).label === 'Apply as defaults for all CrossOver Compatibility Tools', 'and says CrossOver');
+  t.ok(label(r()).label === 'Apply as defaults for all FEX Compatibility Tools', 'and names FEX');
 
   ({ r } = openPage(form, BUILDS));
   t.ok(label(r()).label === 'Apply as defaults for all Rosetta Compatibility Tools', 'both kinds name the runner');
@@ -129,7 +163,7 @@ function oneKindCases(form) {
 function defaultToolCases(form) {
   const t = runner(form + ' default tool');
   if (form === 'component') return t.failed;
-  const ver = ns => field(ns, 'CrossOver version').props.selectedOption;
+  const ver = ns => field(ns, 'Compatibility tool').props.selectedOption;
   const kind = ns => (row(ns, X87) ? 1 : 0);
   const told = (g, tool) => g.dispatchEvent(new CustomEvent('mscxdefaulttool', { detail: tool }));
 
@@ -181,10 +215,10 @@ async function buildCases(form) {
   let reply = () => OK;
   const sent = connect(g, h, route => reply(route));
   let p = h.render(page);
-  t.ok(field(p, 'CrossOver version'), 'the page mounts once its gates show up');
+  t.ok(field(p, 'Compatibility tool'), 'the page mounts once its gates show up');
   t.ok(!field(p, 'Select default settings for'), 'there is no Rosetta or FEX picker, the version picks the runner');
 
-  const version = () => field(h.render(page), 'CrossOver version');
+  const version = () => field(h.render(page), 'Compatibility tool');
   const applyRow = () => settingsRow(h.render(page), /^Apply as defaults for all Rosetta Compatibility Tools$/);
   const apply = () => fieldButton(h.render(page), /^Apply as defaults for all Rosetta Compatibility Tools$/);
   const last = () => sent[sent.length - 1];
@@ -456,7 +490,7 @@ for (const form of Object.keys(FORMS)) {
     t.ok(/not saved, result 2/.test(logged), `a failed save is logged (${logged})`);
 
     g.MSCXBuilds = [{ id: 'notproton-fex', build: '26.1', runner: 'fex', label: 'CrossOver 26.1 (FEX)', override: null }];
-    field(h.render(page), 'CrossOver version').props.onChange({ data: 'notproton-fex' });
+    field(h.render(page), 'Compatibility tool').props.onChange({ data: 'notproton-fex' });
     p = h.render(page);
     t.ok(row(p, X87) && !row(p, AVX), 'FEX shows the FEX rows');
     t.ok(row(p, 'MSync').props.checked === true && row(p, X87).props.checked === false,
@@ -488,6 +522,7 @@ for (const form of Object.keys(FORMS)) {
   failed += await buildCases(form);
   failed += refusalCases(form);
   failed += oneKindCases(form);
+  failed += await localizedCases(form);
   failed += defaultToolCases(form);
   failed += splicedCases(form);
 }

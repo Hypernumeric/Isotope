@@ -21,12 +21,12 @@ final class ProfileEditorSession {
     func activate(displayed: Data, approved: Bool) {
         guard approved else { return }
         guard lastError == nil, reviewModel.pendingReviewID == nil, displayed == document else {
-            activationError = "Review the saved profile again before activating it."
+            activationError = String(localized: "Review the saved profile again before activating it.")
             return
         }
         refreshLauncherStatus()
         guard launcherReady else {
-            activationError = "Launcher setup is incomplete. Check Status and try again."
+            activationError = String(localized: "Launcher setup is incomplete. Check Home and try again.")
             return
         }
         do {
@@ -36,7 +36,7 @@ final class ProfileEditorSession {
             refresh()
         } catch {
             refresh()
-            activationError = "Could not activate the saved profile. Check the saved settings and try again. (\(error))"
+            activationError = String(localized: "Could not activate the saved profile. Check the saved settings and try again. (\(String(describing: error)))")
         }
     }
 
@@ -85,7 +85,7 @@ final class ProfileEditorSession {
             try ProfileBootstrap(store: store, bundledDefault: bundledDefault).initialize()
             refresh()
         } catch {
-            lastError = "initialization: \(error)"
+            lastError = String(localized: "initialization: \(String(describing: error))")
             refreshLauncherStatus()
         }
     }
@@ -110,7 +110,7 @@ final class ProfileEditorSession {
             entries = catalogue
             lastError = nil
         } catch {
-            lastError = "refresh: \(error)"
+            lastError = String(localized: "refresh: \(String(describing: error))")
             invalidatePending()
         }
         refreshLauncherStatus()
@@ -145,7 +145,7 @@ final class ProfileEditorSession {
         guard reviewModel.pendingReviewID == nil else { return }
         do {
             guard lastError == nil, saved == document, try store.current() == saved else {
-                reviewModel.resetDraftFeedback(error: "Profiles changed. Reopen Profiles before editing.")
+                reviewModel.resetDraftFeedback(error: String(localized: "Profiles changed. Reopen Profiles before editing."))
                 return
             }
             func rows(_ bytes: Data) throws -> [[String: Any]] {
@@ -161,7 +161,7 @@ final class ProfileEditorSession {
             if restore {
                 let defaults = try rows(Data(contentsOf: bundledDefault))
                 guard let game = defaults.first(where: { $0["appid"] as? UInt32 == id }) else {
-                    reviewModel.resetDraftFeedback(error: "No bundled settings for this game.")
+                    reviewModel.resetDraftFeedback(error: String(localized: "No bundled settings for this game."))
                     return
                 }
                 games[index] = game
@@ -172,15 +172,15 @@ final class ProfileEditorSession {
             let bytes = try JSONSerialization.data(withJSONObject: proposal, options: .sortedKeys)
             let expected = try ProfileEditPreview.make(current: saved, proposed: bytes)
             guard expected.changes.map(\.appid) == [id] else {
-                reviewModel.resetDraftFeedback(error: "These settings are already saved.")
+                reviewModel.resetDraftFeedback(error: String(localized: "These settings are already saved."))
                 return
             }
             submit(try JSONSerialization.data(withJSONObject: ["kind": "preview", "proposed": proposal]))
             if reviewModel.pendingReviewID != nil && reviewModel.changes != expected.changes {
-                reviewModel.resetDraftFeedback(error: "Profiles changed. Reopen Profiles before editing.")
+                reviewModel.resetDraftFeedback(error: String(localized: "Profiles changed. Reopen Profiles before editing."))
             }
         } catch {
-            reviewModel.resetDraftFeedback(error: "Could not read these settings. Reopen Profiles and try again.")
+            reviewModel.resetDraftFeedback(error: String(localized: "Could not read these settings. Reopen Profiles and try again."))
         }
     }
 
