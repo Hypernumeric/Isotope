@@ -159,13 +159,13 @@ struct GuidedSetup: Equatable, Sendable {
         var dxmt: (layer: GraphicsLayer, archive: URL)?
         defer { if let dxmt { try? FileManager.default.removeItem(at: dxmt.archive) } }
         if graphics == .sharedDXMT {
-            guard let layer = GraphicsBackends.layers.first(where: { $0.id == "dxmt" }), let hash = layer.sha256 else {
+            guard let layer = GraphicsBackends.layers.first(where: { $0.id == "dxmt" }) else {
                 throw StepFailure(step: Self.step, detail: String(localized: "Missing verified download information."))
             }
             progress(String(localized: "Downloading DXMT 0.80"))
             let archive = try await host.download(layer.url, layer.id)
             dxmt = (layer, archive)
-            try await Digest.verifySHA256(of: archive, expected: hash, asset: layer.url.lastPathComponent)
+            try await Digest.verifySHA256(of: archive, expected: layer.sha256, asset: layer.url.lastPathComponent)
         }
         let bundle: URL
         if let wine {

@@ -39,13 +39,70 @@ struct GraphicsBackendsTests {
     }
 
     @MainActor
+    @Test("A well-formed but substituted DXVK archive never reaches plugin installation")
+    func rejectsUnverifiedDXVK() async throws {
+        let root = try fixture(app: "launch")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plugins = root.appending(path: "plugins")
+        let dll = plugins.appending(path: "dxvk/d3d11.dll")
+        try FileManager.default.createDirectory(at: dll.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("original".utf8).write(to: dll)
+        let backends = GraphicsBackends(plugins: plugins, runners: root.appending(path: "runners"), temporaryDirectory: root)
+        let error = await #expect(throws: (any Error).self) {
+            try await backends.installDownloaded(Self.dxvk, archive: root.appending(path: "layer.tgz"))
+        }
+        #expect(error?.localizedDescription.contains("SHA-256") == true)
+        #expect(try Data(contentsOf: dll) == Data("original".utf8))
+        #expect(!FileManager.default.fileExists(atPath: plugins.appending(path: "dxvk.conf").path))
+    }
+
+    @MainActor
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ISOTOPE_DXVK_ARCHIVE"] != nil))
+    func genuineDXVKArchive() async throws {
+        let archive = try #require(ProcessInfo.processInfo.environment["ISOTOPE_DXVK_ARCHIVE"])
+        let root = try scratchDirectory("dxvk")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plugins = root.appending(path: "plugins")
+        let backends = GraphicsBackends(plugins: plugins, runners: root.appending(path: "runners"), temporaryDirectory: root)
+        try await backends.installDownloaded(Self.dxvk, archive: URL(filePath: archive))
+        let expected = ["d3d10core.dll": "0fa08bba860c63e3abeeabfc96d0e7aa327411a975f8f23d2dc63594ef5f796e",
+                        "d3d11.dll": "0ff0b0835dde29556bd01dfce7b1ae348d7f229cb1e1a37cc71ea1a028beeca4"]
+        for (name, hash) in expected {
+            #expect(try Digest.sha256(of: plugins.appending(path: "dxvk/\(name)")) == hash)
+        }
+        #expect(GraphicsBackends.installed(plugins: plugins) == ["dxvk"])
+    }
+
+    @Test("Graphics setup refuses an occupied DLL directory without deleting its contents")
+    @MainActor
+    func preservesOccupiedDLLDirectory() throws {
+        let root = try fixture(app: "launch")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plugins = root.appending(path: "plugins")
+        let occupied = plugins.appending(path: "dxvk/d3d11.dll")
+        try FileManager.default.createDirectory(at: occupied, withIntermediateDirectories: true)
+        let marker = occupied.appending(path: "mine")
+        try Data("keep".utf8).write(to: marker)
+        let backends = GraphicsBackends(plugins: plugins, runners: root.appending(path: "runners"), temporaryDirectory: root)
+        let error = #expect(throws: (any Error).self) { try backends.place(Self.dxvk, archive: root.appending(path: "layer.tgz")) }
+        #expect(error?.localizedDescription.contains("d3d11.dll") == true)
+        #expect(try Data(contentsOf: marker) == Data("keep".utf8))
+        #expect(!FileManager.default.fileExists(atPath: plugins.appending(path: "dxvk.conf").path))
+    }
+
+    @MainActor
     @Test("An archive is unpacked into the plugin folder with its conf")
     func stagesLayer() async throws {
         let root = try fixture(app: "launch")
         defer { try? FileManager.default.removeItem(at: root) }
 
         let backends = GraphicsBackends(plugins: root.appending(path: "plugins"), runners: root.appending(path: "runners"), temporaryDirectory: root)
-        try await backends.installDownloaded(Self.dxvk, archive: root.appending(path: "layer.tgz"))
+        let archive = root.appending(path: "layer.tgz")
+        let layer = Self.dxvk
+        let fixture = GraphicsLayer(id: layer.id, title: layer.title, summary: layer.summary, note: layer.note,
+            url: layer.url, sha256: try Digest.sha256(of: archive), dllFolder: layer.dllFolder,
+            unixLibrary: layer.unixLibrary, overrides: layer.overrides, requires: layer.requires)
+        try await backends.installDownloaded(fixture, archive: archive)
 
         let plugins = root.appending(path: "plugins")
         #expect(FileManager.default.fileExists(atPath: plugins.appending(path: "dxvk/d3d11.dll").path(percentEncoded: false)))

@@ -13,7 +13,7 @@ struct GraphicsLayer: Sendable, Equatable, Identifiable {
     let summary: String
     let note: String?
     let url: URL
-    let sha256: String?
+    let sha256: String
     // Folder inside the archive holding the DLLs that are staged into system32.
     let dllFolder: String
     // A library that has to sit in the runner instead, DXMT's winemetal.so.
@@ -38,7 +38,7 @@ final class GraphicsBackends {
                 string:
                     "https://github.com/Gcenx/DXVK-macOS/releases/download/v1.10.3-20230507-repack/dxvk-macOS-async-v1.10.3-20230507-repack.tar.gz"
             )!,
-            sha256: nil,
+            sha256: "acd1520ad105d8ef124a09c8e11a259a5dc8bdc565ad18e0e52693f9807b2477",
             dllFolder: "x64",
             unixLibrary: nil,
             overrides: "d3d10core=n,b;d3d11=n,b",
@@ -149,9 +149,7 @@ final class GraphicsBackends {
     }
 
     func installDownloaded(_ layer: GraphicsLayer, archive: URL) async throws {
-        if let expected = layer.sha256 {
-            try await Digest.verifySHA256(of: archive, expected: expected, asset: layer.url.lastPathComponent)
-        }
+        try await Digest.verifySHA256(of: archive, expected: layer.sha256, asset: layer.url.lastPathComponent)
         try await Task.detached(priority: .utility) { [self] in
             try place(layer, archive: archive)
             guard layer.id == "dxmt", let build = SupportedRunners.build(id: DXMTVariant.buildID) else { return }
@@ -185,10 +183,17 @@ final class GraphicsBackends {
             }
         }
         try files.createDirectory(at: destination, withIntermediateDirectories: true)
-        for file in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+        // Validate the whole set before replacing any DLL. removeItem also
+        // deletes directories recursively, which is never an upgrade operation.
+        let sources = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        for file in sources {
             let target = destination.appending(path: file.lastPathComponent)
-            try? files.removeItem(at: target)
-            try files.copyItem(at: file, to: target)
+            guard fileType(file) == .typeRegular, fileType(target) ?? .typeRegular == .typeRegular else {
+                throw Failure("Invalid plugin file: \(target.path)")
+            }
+        }
+        for file in sources {
+            try atomicReplace(destination.appending(path: file.lastPathComponent), from: file, step: layer.title)
         }
 
         if let library = layer.unixLibrary, let source = try tree(in: staging).first(where: {
