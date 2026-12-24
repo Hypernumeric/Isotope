@@ -1,40 +1,57 @@
 # Isotope
 
-Isotope is a macOS project for playing Windows games through Steam with free WineHQ builds. **CrossOver is not required.** Our goal is to keep the app lightweight and bring in compatible changes from NotProton’s `main` branch regularly without losing WineHQ support.
+Play Windows games from your Steam library on a Mac. Isotope sets up free WineHQ and adds a compatibility tool to Steam. You still install and play games in Steam.
+
+**[Download Isotope 1.2.3 Beta 1 for macOS (.dmg)](https://github.com/Hypernumeric/Isotope/releases/download/v1.2.3-beta.1/Isotope-1.2.3-beta.1.dmg)** · [SHA-256 checksum](https://github.com/Hypernumeric/Isotope/releases/download/v1.2.3-beta.1/Isotope-1.2.3-beta.1.dmg.sha256)
+
+You need an **Apple silicon Mac running macOS 15 or later**, Rosetta, and [Steam for Mac](https://store.steampowered.com/about/). You don’t need Terminal, Xcode, a separate Wine installation, or a paid CrossOver license.
+
+> **Before setup:** Isotope modifies and re-signs `Steam.app` when you confirm setup. Back up Steam, your compatibility settings, Wine prefixes (the Windows environments for your games), and saves, including any in Documents. Don’t install over another tool that modifies Steam.
+
+## Install Isotope
+
+1. Open `Isotope-1.2.3-beta.1.dmg`, drag **Isotope** into **Applications**, then eject the disk image. GitHub’s **Source code** archives aren’t installers.
+2. Open Steam, let updates and downloads finish, then quit Steam completely.
+3. Open **Isotope** from Applications. This beta is ad hoc signed and **not notarized by Apple**. If macOS blocks it, see [Apple’s guidance](https://support.apple.com/en-us/102445). Don’t disable Gatekeeper or ignore a damage or malware warning.
+4. Choose **Home → Set Up Isotope**. Review the Steam location and graphics settings. If anything looks wrong, choose **Cancel**.
+5. Confirm **Set Up Isotope** and keep Steam closed until setup finishes. Isotope downloads the Steam components and uses WineHQ Staging 11.18 if it finds a supported copy. Otherwise it downloads Wine for you.
+
+## Play a Windows game
+
+1. Reopen Steam. In your Library, right-click the game and choose **Properties → Compatibility**.
+2. If Isotope isn’t already selected, enable **Force the use of a specific Steam Play compatibility tool** and choose **Isotope**.
+3. Leave **Launch Options** blank for the first try. Save a copy of any existing options before changing them. Install the game in Steam if needed, then press **Play**.
+
+**“Invalid platform”?** Reselect **Isotope** under **Properties → Compatibility**, even if it already appears selected. For games with a native Mac version, only force Isotope if you want the Windows version. Switching versions can trigger a new download.
+
+## Troubleshooting
+
+- **Set Up Isotope isn’t available?** Check the message on Home. Make sure Steam is closed and up to date. If another tool has modified Steam, stop rather than forcing setup or deleting files by name.
+- **A game won’t start?** Check the graphics limits below and try without a custom profile. [Report an issue](https://github.com/Hypernumeric/Isotope/issues) with the game name, AppID, macOS version, graphics setting, and what happened when you pressed Play. Don’t post account details, raw logs, saves, or binaries.
+
+## Graphics and profiles
+
+- **Public beta:** Uses WineHQ’s own graphics. It does not include or download the patched macOS driver needed for shared DXMT. Installing the DXMT layer alone won’t supply that driver. Games that depend on it may not launch.
+- **Local development build with the verified driver:** Guided setup also downloads DXMT 0.80. Eligible Direct3D 10/11 games can share one runtime. Automatic selection checks the runtime at launch, respects explicit renderer choices, and falls back to the stock runner if the shared runtime is unavailable. [Driver notes and restrictions](https://github.com/Hypernumeric/Isotope/blob/v1.2.3-beta.1/bridge/winemac-dxmt/README.md).
+- **Optional settings:** DXVK needs a separately installed plugin. Apple’s D3DMetal is not included. Older DirectX games, DirectX 12, 32-bit games, and third-party launchers need individual testing. Valve Anti-Cheat and NTFS game libraries are unsupported.
+
+Try a game before adding a profile. **Profiles** lets you preview, save, and restore game-specific settings, such as a renderer or audio workaround. **Saving is not activation.** Use **Activate saved profile** to apply reviewed settings to compatible Isotope launchers. Activation doesn’t install a missing renderer. A profile with optimizations removed opts that game out of automatic selection; deleting the entry and activating again restores automatic selection. Profiles describe settings, not scripts. Community profile downloads and automatic sync are not part of this setup.
+
+## Saves and recovery
+
+For supported Steam AutoCloud saves in a linked Documents folder, Isotope checks the Wine link target and the Steam account marker. It checks the Steam file’s size and checksum against the local sync record before restoring a missing copy. A cached record is not proof of what’s currently on the server. Not every game uses AutoCloud.
+
+- **Conflicting copies?** Compare the file, date, and size. Choosing a copy can replace the other version and affect what Steam uploads. If you’re unsure, choose **Cancel** and keep both copies.
+- **“Save check stopped the launch”?** Leave the prefix and saves intact. Check `steamapps/compatdata/<AppID>/notproton-run.log` in that Steam library. Don’t delete or rebuild a prefix to get past a save warning.
+- **Repair Steam:** Quit Steam and verify your backups. In Isotope, choose **Home → Repair Steam → Repair**. Confirm **Replace Steam** to restore Valve’s app bundle. This doesn’t remove Isotope’s support files or restore saves.
+- **Uninstall Isotope:** Quit Steam and back up your data first. In **Home**, click **Remove** beside **Remove Everything**. Read the confirmation message before choosing **Remove Everything**. This removes the integration and compatibility tool, not your Windows games or Steam Play prefixes. Don’t use it to troubleshoot a save problem.
+
+## Developers and credits
+
+These instructions describe the [published beta](https://github.com/Hypernumeric/Isotope/releases/tag/v1.2.3-beta.1). The `main` branch is an earlier source baseline. To build this release, use the [tagged source](https://github.com/Hypernumeric/Isotope/tree/v1.2.3-beta.1) and its [build and verification instructions](https://github.com/Hypernumeric/Isotope/blob/v1.2.3-beta.1/CONTRIBUTING.md).
 
 Isotope builds on [NotNotProton](https://github.com/NotNotProtonDev/NotNotProton) by [NotNotProtonDev](https://github.com/NotNotProtonDev), who added support for free Wine builds. The original Steam integration, macOS app, dylib and bridge come from [NotProton](https://github.com/NotProtonNot/NotProton) by [NotProtonNot](https://github.com/NotProtonNot).
 
-**Development status:** [The source baseline](BASELINE.md) preserves our tested launcher changes, including bounded logs and game-specific runtime selection. It is not yet a standalone Isotope release. The existing app and runtime paths still use inherited names.
-
-## Planned: fixes for the games you play
-
-- **On-demand profiles.** With sync enabled, Isotope will check locally for completed Steam installs and fetch reviewed profiles for those games, not a bundle of every community fix. Cached profiles will work offline.
-- **Shared components.** Games that need the same graphics runtime should download it once. A profile can select DXMT or DXVK and request a specific audio workaround without affecting other games.
-- **Local editing, with or without an agent.** The app and optional local agents will use the same settings format. Preview changes, keep personal overrides and roll back a profile. Profiles describe allowed settings, not executable scripts.
-- **Community review.** Submit a sanitized change for review on GitHub. Only approved, signed versions should reach other players. For example, a Deathwing audio fix could reach another Deathwing player without changing anyone else’s installation.
-
-See the [development issues](https://github.com/Hypernumeric/Isotope/issues). Contributions to the app and community profiles are separate from local preferences.
-
-## Inherited compatibility notes
-
-**NTFS file systems/drivers are not currently supported.**
-
-**This fork runs on free software.** No CrossOver license is involved: the Status pane offers every build this fork pins and unpacks the one you pick into `~/Applications`, where NotNotProton treats it like a CrossOver copy. That is [Gcenx](https://github.com/Gcenx/macOS_Wine_builds/releases)'s WineHQ 11.16, 11.17 and 11.18 in both devel and staging, WineHQ Staging 11.9, and CrossOver 26.3 compiled from CodeWeavers' open source tree by the [Barrel](https://github.com/MrTuNNe/Barrel) project; the older pins, 11.15 and its staging pair among them, sit under *Older builds*. Each is hash pinned on its loader and on both arches of its ntdll, and they appear in Steam's per-game Compatibility list as `WineHQ 11.18`, `WineHQ Staging 11.18`, `CrossOver 26.3 (FOSS)` and so on, so the same game can be given a different Wine, the way Proton builds are chosen per game.
-
-These builds are x86_64, so they run under Rosetta; the FEX tools remain CrossOver only. The bridge is compiled against WineHQ 11.15, so 11.15 and 11.15 staging share its ABI; the other builds are on either side of that one and should be treated as experimental until they have been played on.
-
-**Graphics backends are not bundled.** A Wine build carries no Direct3D translation layer of its own, so DX9-11 falls back to Wine's own wined3d through OpenGL and DX12 goes through vkd3d and MoltenVK. A game's properties page in Steam lists the DX layers found in `~/Library/Application Support/notproton/plugins/` under Developer, where they are switched per prefix. The Status pane fetches DXVK and DXMT into that folder; D3DMetal is Apple's, so it comes from your own Game Porting Toolkit download.
-
-If a game has a native macOS version as well as a Windows one, Steam will download the macOS version. To override this behavior, right click on the game, select Properties, select Compatibility. Enable 'Force the use of a specific Steam Play compatibility tool'. Select whichever compatibility tool you want to use, a CrossOver build or one of the WineHQ builds. That will make Steam download the Windows version. Unchecking the 'Force the use...' box or selecting 'No Compatibility Tool' in the drop down list will revert to the macOS version of the game, with the specifics there varying based on your Steam version.
-
-**Valve Anti-Cheat is not supported.** Proton itself does not support VAC in Valve titles; Valve ships native Linux ports instead. VAC titles will launch in Insecure Mode and will not allow matchmaking. 
-
-Please read NOTICE and THIRD_PARTY_NOTICES.md for license information.
-
-## Acknowledgments
-
 Thanks also to [Nat Brown](https://github.com/natbro) for [Kaon](https://github.com/natbro/kaon), mont127 for [Neutron](https://github.com/mont127/Neutron), and [Gio](https://github.com/giodotblue) for early Steam Play work on macOS.
 
-## Developer notes
-
-The app lives in `app`, the core integration in `dylib`, and Valve-derived components in `lsteamclient` and `steam-shim`. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md) for GPLv3 and component-specific terms.
+See the [source baseline](BASELINE.md), [license](LICENSE), [notice](NOTICE), and [third-party notices](https://github.com/Hypernumeric/Isotope/blob/v1.2.3-beta.1/THIRD_PARTY_NOTICES.md). The main project is GPLv3; component-specific terms apply. Do not distribute the local driver or an app containing it. Isotope is not affiliated with or endorsed by Valve.
